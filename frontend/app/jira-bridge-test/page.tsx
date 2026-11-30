@@ -1,10 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import styles from "./JiraBridgeTest.module.css";
-
-const EXPECTED_BRIDGE_VERSION = "0.5.0";
 
 type TableRow = {
   item: string;
@@ -22,14 +20,10 @@ type SemesTemplate = {
   changeTable: TableRow[];
 };
 
-type Preset = {
-  id: string;
-  label: string;
-  summary: string;
-  template: SemesTemplate;
-};
+type JiraProject = { id: string; key: string; name: string };
+type JiraIssueType = { id: string; name: string; subtask: boolean };
 
-const DUMMY_PRESETS: Preset[] = [
+const DUMMY_PRESETS: Array<{ id: string; label: string; summary: string; template: SemesTemplate }> = [
   {
     id: "amr-assign",
     label: "프리셋 1 · AMR 태스크 할당 엔진",
@@ -99,125 +93,420 @@ const DUMMY_PRESETS: Preset[] = [
   }
 ];
 
-const URL_STORAGE_KEY = "reqops:jira-bridge-test:url";
+const CONFIG_STORAGE_KEY = "reqops:jira-api-test:config";
 
-export default function JiraBridgeTestPage() {
-  const [bridgeVersion, setBridgeVersion] = useState<string | null>(null);
-  const [jiraBaseUrl, setJiraBaseUrl] = useState("https://jira.semes.com");
+function splitBullets(text: string): string[] {
+  return String(text || "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trim().replace(/^[-*•]\s+/, ""))
+    .filter(Boolean);
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildJiraWiki(t: SemesTemplate, includeTable: boolean): string {
+  const ul = (text: string) => {
+    const items = splitBullets(text);
+    return items.length ? items.map((i) => `* ${i}`).join("\n") : "* -";
+  };
+
+  const tableBlock =
+    includeTable && t.changeTable.length
+      ? [
+          "",
+          "||항목||변경 전 (AS-IS)||변경 후 (TO-BE)||",
+          ...t.changeTable.map((r) => `|${r.item || "-"}|${r.before || "-"}|${r.after || "-"}|`)
+        ].join("\n")
+      : "";
+
+  return [
+    "*<요구사항 접수>*",
+    "*1. 현상기록*",
+    ul(t.symptom),
+    "",
+    "*2. 개선 요청사항*",
+    ul(t.improvementReq),
+    "",
+    "----",
+    "*<요구사항 개발>*",
+    "*1. 변경 범위 입력*",
+    ul(t.changeScope),
+    "",
+    "*2. 제약 사항 정의*",
+    ul(t.constraintsNote),
+    "",
+    "----",
+    "*<변경점 설계>*",
+    "*1. 변경 전*",
+    ul(t.beforeState),
+    "",
+    "*2. 변경 후*",
+    ul(t.afterState),
+    tableBlock
+  ]
+    .join("\n")
+    .trim();
+}
+
+function buildRichHtml(t: SemesTemplate, includeTable: boolean): string {
+  const ul = (text: string) => {
+    const items = splitBullets(text);
+    if (!items.length) return "<p>-</p>";
+    return `<ul style="margin:4px 0 10px;padding-left:22px;">${items
+      .map((i) => `<li style="margin:2px 0;">${escapeHtml(i)}</li>`)
+      .join("")}</ul>`;
+  };
+
+  const tableHtml =
+    includeTable && t.changeTable.length
+      ? `<table style="border-collapse:collapse;width:100%;margin-top:8px;">
+          <thead>
+            <tr>
+              <th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:6px 10px;text-align:left;">항목</th>
+              <th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:6px 10px;text-align:left;">변경 전 (AS-IS)</th>
+              <th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:6px 10px;text-align:left;">변경 후 (TO-BE)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${t.changeTable
+              .map(
+                (r) => `<tr>
+                  <td style="border:1px solid #cbd5e1;padding:6px 10px;font-weight:700;">${escapeHtml(r.item)}</td>
+                  <td style="border:1px solid #cbd5e1;padding:6px 10px;">${escapeHtml(r.before)}</td>
+                  <td style="border:1px solid #cbd5e1;padding:6px 10px;">${escapeHtml(r.after)}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>`
+      : "";
+
+  return [
+    `<p><strong>&lt;요구사항 접수&gt;</strong></p>`,
+    `<p><strong>1. 현상기록</strong></p>`,
+    ul(t.symptom),
+    `<p><strong>2. 개선 요청사항</strong></p>`,
+    ul(t.improvementReq),
+    `<hr />`,
+    `<p><strong>&lt;요구사항 개발&gt;</strong></p>`,
+    `<p><strong>1. 변경 범위 입력</strong></p>`,
+    ul(t.changeScope),
+    `<p><strong>2. 제약 사항 정의</strong></p>`,
+    ul(t.constraintsNote),
+    `<hr />`,
+    `<p><strong>&lt;변경점 설계&gt;</strong></p>`,
+    `<p><strong>1. 변경 전</strong></p>`,
+    ul(t.beforeState),
+    `<p><strong>2. 변경 후</strong></p>`,
+    ul(t.afterState),
+    tableHtml
+  ].join("");
+}
+
+function buildCleanPlain(t: SemesTemplate, includeTable: boolean): string {
+  const ul = (text: string) => splitBullets(text).map((i) => `  • ${i}`).join("\n");
+  const tableText =
+    includeTable && t.changeTable.length
+      ? [
+          "",
+          "[변경 전/후 비교]",
+          ...t.changeTable.map((r, idx) => `  ${idx + 1}) ${r.item}\n     - 변경 전: ${r.before}\n     - 변경 후: ${r.after}`)
+        ].join("\n")
+      : "";
+  return [
+    "<요구사항 접수>",
+    "1. 현상기록",
+    ul(t.symptom),
+    "",
+    "2. 개선 요청사항",
+    ul(t.improvementReq),
+    "",
+    "<요구사항 개발>",
+    "1. 변경 범위 입력",
+    ul(t.changeScope),
+    "",
+    "2. 제약 사항 정의",
+    ul(t.constraintsNote),
+    "",
+    "<변경점 설계>",
+    "1. 변경 전",
+    ul(t.beforeState),
+    "",
+    "2. 변경 후",
+    ul(t.afterState),
+    tableText
+  ].join("\n");
+}
+
+export default function JiraApiTestPage() {
+  // Step 1: Connection config (persisted in localStorage for convenience)
+  const [baseUrl, setBaseUrl] = useState("https://jira.semes.com");
+  const [authType, setAuthType] = useState<"pat" | "basic">("pat");
+  const [token, setToken] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+
+  const [connecting, setConnecting] = useState(false);
+  const [connectedUser, setConnectedUser] = useState<string | null>(null);
+  const [projects, setProjects] = useState<JiraProject[]>([]);
   const [projectKey, setProjectKey] = useState("");
-  const [issueType, setIssueType] = useState("");
+  const [issueTypes, setIssueTypes] = useState<JiraIssueType[]>([]);
+  const [issueTypeId, setIssueTypeId] = useState("");
+
+  // Step 2: SEMES 6-item template + comparison table
   const [summary, setSummary] = useState(DUMMY_PRESETS[0].summary);
   const [template, setTemplate] = useState<SemesTemplate>(DUMMY_PRESETS[0].template);
   const [includeTable, setIncludeTable] = useState(true);
-  const [popupMode, setPopupMode] = useState(true);
-  const [visualFormat, setVisualFormat] = useState(true);
-  const [logs, setLogs] = useState<string[]>([]);
+  const [viewMode, setViewMode] = useState<"edit" | "preview">("edit");
+
+  // Step 3: Submission results & logs
+  const [submitting, setSubmitting] = useState(false);
+  const [createdIssue, setCreatedIssue] = useState<{ key: string; browseUrl: string } | null>(null);
+  const [createdSubtask, setCreatedSubtask] = useState<{ key: string; browseUrl: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [createdIssue, setCreatedIssue] = useState<{ issueKey: string; issueUrl: string } | null>(null);
+  const [logs, setLogs] = useState<string[]>([]);
 
-  const isOutdated = bridgeVersion !== null && bridgeVersion !== EXPECTED_BRIDGE_VERSION;
+  const standardTypes = useMemo(() => issueTypes.filter((t) => !t.subtask), [issueTypes]);
+  const subtaskTypes = useMemo(() => issueTypes.filter((t) => t.subtask), [issueTypes]);
 
-  function appendLog(text: string) {
+  function addLog(text: string) {
     const time = new Date().toLocaleTimeString("ko-KR", { hour12: false });
     setLogs((prev) => [...prev, `[${time}] ${text}`]);
   }
 
-  function pingBridge() {
-    if (document.documentElement.dataset.reqopsJiraBridge) {
-      setBridgeVersion(document.documentElement.dataset.reqopsJiraBridge);
-    }
-    window.postMessage({ source: "REQOPS_APP", type: "PING" }, "*");
-  }
-
   useEffect(() => {
     try {
-      const savedUrl = window.localStorage.getItem(URL_STORAGE_KEY);
-      if (savedUrl) setJiraBaseUrl(savedUrl);
+      const saved = window.localStorage.getItem(CONFIG_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<{
+          baseUrl: string;
+          authType: "pat" | "basic";
+          token: string;
+          username: string;
+          projectKey: string;
+        }>;
+        if (parsed.baseUrl) setBaseUrl(parsed.baseUrl);
+        if (parsed.authType === "pat" || parsed.authType === "basic") setAuthType(parsed.authType);
+        if (parsed.token) setToken(parsed.token);
+        if (parsed.username) setUsername(parsed.username);
+        if (parsed.projectKey) setProjectKey(parsed.projectKey);
+      }
     } catch {
       // ignore storage errors
     }
-
-    function onMessage(event: MessageEvent) {
-      if (event.source !== window) return;
-      const msg = event.data;
-      if (!msg || msg.source !== "REQOPS_JIRA_BRIDGE") return;
-
-      if (msg.type === "READY") {
-        setBridgeVersion(msg.version || "0.1.0");
-      } else if (msg.type === "LOG" && msg.text) {
-        appendLog(msg.text);
-      } else if (msg.type === "DONE") {
-        const modeInfo = msg.descriptionMode ? ` (${msg.descriptionMode})` : "";
-        appendLog(`완료! 사내 설명 템플릿 채우기 성공${modeInfo}. 확인 후 [만들기]를 누르세요.`);
-      } else if (msg.type === "ISSUE_CREATED" && msg.issueKey) {
-        setCreatedIssue({ issueKey: msg.issueKey, issueUrl: msg.issueUrl || "" });
-        appendLog(`✓ 진짜 Jira 이슈 생성 완료 & 자동 회수: ${msg.issueKey}`);
-      } else if (msg.type === "ERROR" && msg.message) {
-        setError(msg.message);
-        appendLog(`오류: ${msg.message}`);
-      }
-    }
-
-    window.addEventListener("message", onMessage);
-    pingBridge();
-    const retry = window.setTimeout(pingBridge, 500);
-    return () => {
-      window.removeEventListener("message", onMessage);
-      window.clearTimeout(retry);
-    };
   }, []);
 
-  function applyPreset(preset: Preset) {
-    setSummary(preset.summary);
-    setTemplate(preset.template);
-    appendLog(`'${preset.label}' 사내 템플릿 데이터로 채웠습니다.`);
+  function saveConfig(nextProjectKey?: string) {
+    try {
+      window.localStorage.setItem(
+        CONFIG_STORAGE_KEY,
+        JSON.stringify({
+          baseUrl: baseUrl.trim(),
+          authType,
+          token,
+          username,
+          projectKey: nextProjectKey ?? projectKey
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  async function testConnection(overrideProjectKey?: string) {
+    setError(null);
+    setNotice(null);
+    setConnecting(true);
+    saveConfig(overrideProjectKey);
+
+    try {
+      addLog(`사내 Jira 연결 테스트 요청: ${baseUrl.trim()}`);
+      const res = await fetch("/api/jira-test/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          baseUrl: baseUrl.trim(),
+          authType,
+          token,
+          username,
+          password,
+          projectKey: overrideProjectKey ?? projectKey
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `연결 실패 (HTTP ${res.status})`);
+      }
+
+      setConnectedUser(data.user?.displayName || "Jira 사용자");
+      const loadedProjects: JiraProject[] = data.projects || [];
+      setProjects(loadedProjects);
+
+      const selectedKey = data.selectedProjectKey || loadedProjects[0]?.key || "";
+      setProjectKey(selectedKey);
+      saveConfig(selectedKey);
+
+      const types: JiraIssueType[] = data.issueTypes || [];
+      setIssueTypes(types);
+      const firstStandard = types.find((t) => !t.subtask) || types[0];
+      setIssueTypeId(firstStandard?.id || "");
+
+      addLog(
+        `✓ 연결 성공 (${data.user?.displayName}) · 프로젝트 ${loadedProjects.length}개 · '${selectedKey}' 이슈 유형 ${types.length}개 로드됨`
+      );
+      setNotice(`Jira 연결 성공! 이제 아래에서 [Jira에 올리고 바로 열기]를 눌러 서식과 표가 어떻게 올라가는지 바로 확인하세요.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      addLog(`연결 오류: ${msg}`);
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  async function handleProjectChange(newKey: string) {
+    setProjectKey(newKey);
+    saveConfig(newKey);
+    if (connectedUser) {
+      await testConnection(newKey);
+    }
+  }
+
+  async function submitToJira(mode: "create" | "update" | "subtask") {
+    setError(null);
+    setNotice(null);
+    setSubmitting(true);
+
+    try {
+      const wikiDescription =
+        mode === "subtask"
+          ? [
+              "*<기능 요구사항 (FR) 산출물 테스트>*",
+              `* 상위 개발 이슈: ${createdIssue?.key}`,
+              "* 기본 동작: 우선순위(1~99) 오름차순 및 맨해튼 거리 최단 가용 AMR 배정",
+              "* 예외 동작: 가용 AMR 0대 시 PENDING 큐 유지 후 1초 주기 재평가",
+              "",
+              "||구분||선행 조건||수행 시나리오||후행 조건||",
+              "|기본 동작|대기 태스크 ≥ 2건, 가용 AMR ≥ 2대|우선순위·선요청 정렬 후 맨해튼 거리 최소 AMR 선택|ASSIGNED 전환 및 VCS_STEPCHANGE_RPT 보고|",
+              "|예외 동작|가용 AMR 0대 또는 최소 SOC 미달|할당 보류 및 PENDING 큐 유지|오할당 0건 보장|"
+            ].join("\n")
+          : buildJiraWiki(template, includeTable);
+
+      const subType = subtaskTypes[0];
+      if (mode === "subtask" && (!createdIssue || !subType)) {
+        throw new Error("이 프로젝트에서 사용 가능한 하위 작업(Sub-task) 유형이 없습니다.");
+      }
+
+      const payload = {
+        baseUrl: baseUrl.trim(),
+        authType,
+        token,
+        username,
+        password,
+        projectKey,
+        issueTypeId: mode === "subtask" ? subType?.id : issueTypeId,
+        summary: mode === "subtask" ? `[FR 산출물] ${summary}` : summary,
+        description: wikiDescription,
+        issueKey: mode === "update" ? createdIssue?.key : undefined,
+        parentKey: mode === "subtask" ? createdIssue?.key : undefined
+      };
+
+      addLog(
+        mode === "update"
+          ? `기존 이슈(${createdIssue?.key}) 내용 덮어쓰기 업데이트 중...`
+          : mode === "subtask"
+            ? `${createdIssue?.key} 하위 산출물(Sub-task) 생성 중...`
+            : `공식 Jira REST API로 새 이슈 생성 중 (${projectKey})...`
+      );
+
+      const res = await fetch("/api/jira-test/issue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Jira 요청 실패 (HTTP ${res.status})`);
+      }
+
+      if (mode === "subtask") {
+        setCreatedSubtask({ key: data.key, browseUrl: data.browseUrl });
+        addLog(`✓ 하위 산출물 생성 완료: ${data.key}`);
+        setNotice(`산출물 하위 작업(${data.key})이 생성되었습니다!`);
+      } else if (mode === "update") {
+        addLog(`✓ ${data.key} 내용 덮어쓰기 업데이트 완료!`);
+        setNotice(`${data.key}의 제목과 본문(표 포함)이 최신 내용으로 업데이트되었습니다.`);
+      } else {
+        setCreatedIssue({ key: data.key, browseUrl: data.browseUrl });
+        setCreatedSubtask(null);
+        addLog(`✓ 진짜 Jira 이슈 생성 완료: ${data.key} → 새 탭으로 엽니다.`);
+        setNotice(`진짜 Jira 이슈 ${data.key}가 생성되었습니다! 새 탭에서 깔끔하게 렌더링된 사내 양식과 표를 확인해 보세요.`);
+      }
+
+      if (data.browseUrl) {
+        window.open(data.browseUrl, "_blank", "noopener,noreferrer");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      addLog(`오류: ${msg}`);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function copyRichFormatAndOpenJira() {
+    setError(null);
+    const html = buildRichHtml(template, includeTable);
+    const plain = buildCleanPlain(template, includeTable);
+
+    try {
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([plain], { type: "text/plain" })
+          })
+        ]);
+      } else {
+        await navigator.clipboard.writeText(plain);
+      }
+      addLog("✓ 서식(굵은 제목 · 글머리 · 실제 표)을 Rich HTML 클립보드에 복사했습니다.");
+      setNotice("서식과 표가 복사되었습니다! 열린 Jira 설명칸에서 Ctrl+A → Ctrl+V를 누르면 표까지 그대로 붙습니다.");
+      const targetUrl = baseUrl.trim();
+      if (/^https?:\/\//i.test(targetUrl)) {
+        window.open(targetUrl, "_blank", "noopener,noreferrer");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(`클립보드 복사 실패: ${msg}`);
+    }
   }
 
   function updateField<K extends keyof SemesTemplate>(key: K, value: SemesTemplate[K]) {
     setTemplate((prev) => ({ ...prev, [key]: value }));
   }
 
-  function handleOpenRealJira() {
-    setError(null);
-    setCreatedIssue(null);
-    const trimmedUrl = jiraBaseUrl.trim();
-    if (!/^https?:\/\//i.test(trimmedUrl)) {
-      setError("사내 Jira 주소를 http:// 또는 https:// 로 시작하게 입력해 주세요.");
-      return;
-    }
-    try {
-      window.localStorage.setItem(URL_STORAGE_KEY, trimmedUrl);
-    } catch {
-      // ignore
-    }
+  function updateTableRow(index: number, field: keyof TableRow, value: string) {
+    setTemplate((prev) => ({
+      ...prev,
+      changeTable: prev.changeTable.map((row, i) => (i === index ? { ...row, [field]: value } : row))
+    }));
+  }
 
-    if (!bridgeVersion) {
-      setError(
-        "ReqOps Jira Bridge 확장프로그램이 감지되지 않았습니다. chrome://extensions (또는 edge://extensions)에서 jira-bridge-extension 폴더를 로드한 뒤 새로고침해 주세요."
-      );
-      return;
-    }
-
-    appendLog("사내 Jira 설명 템플릿(<요구사항 접수/개발/변경점 설계> + 표) 채우기를 시작합니다...");
-    window.postMessage(
-      {
-        source: "REQOPS_APP",
-        type: "OPEN_AND_PREFILL",
-        payload: {
-          jiraBaseUrl: trimmedUrl,
-          projectKey: projectKey.trim(),
-          issueType: issueType.trim(),
-          summary,
-          semesTemplate: {
-            ...template,
-            changeTable: includeTable ? template.changeTable : []
-          },
-          popupMode,
-          visualFormat
-        }
-      },
-      "*"
-    );
+  function addTableRow() {
+    setTemplate((prev) => ({
+      ...prev,
+      changeTable: [...prev.changeTable, { item: "", before: "", after: "" }]
+    }));
   }
 
   return (
@@ -225,11 +514,11 @@ export default function JiraBridgeTestPage() {
       <header className={styles.topbar}>
         <div className={styles.brandRow}>
           <span className={styles.mark}>RE</span>
-          <span className={styles.title}>진짜 Jira 만들기 창 · 사내 설명 템플릿 채우기 테스트 (v{EXPECTED_BRIDGE_VERSION})</span>
+          <span className={styles.title}>Jira 공식 API · 서식 연동 테스트 (확장프로그램 불필요 · 방안 D)</span>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <Link className={styles.backLink} href="/login">
-            ← 로그인 시작 화면
+            ← 시작 화면
           </Link>
           <Link className={styles.backLink} href="/dashboard">
             대시보드
@@ -238,301 +527,447 @@ export default function JiraBridgeTestPage() {
       </header>
 
       <main className={styles.main}>
-        <section
-          className={`${styles.statusCard} ${
-            bridgeVersion && !isOutdated ? styles.statusOk : styles.statusWarn
-          }`}
-        >
-          <div>
-            <div className={styles.statusTitle}>
-              {!bridgeVersion && "⚠ 확장프로그램이 아직 로드되지 않았습니다"}
-              {isOutdated &&
-                `⚠ 확장프로그램 구버전(v${bridgeVersion}) 감지 — v${EXPECTED_BRIDGE_VERSION}로 새로고침해 주세요!`}
-              {bridgeVersion &&
-                !isOutdated &&
-                `✓ ReqOps Jira Bridge 최신 연결됨 (v${bridgeVersion})`}
+        {/* STEP 1: Direct Jira Connection Card (Zero extension, Zero admin wall) */}
+        <section className={styles.card}>
+          <div className={styles.cardHead}>
+            <div className={styles.cardTitle}>
+              <span className={styles.stepBadge}>STEP 1</span>
+              사내 Jira 연결 설정 (1회 입력 · 확장프로그램 불필요)
             </div>
-            <div className={styles.statusSub}>
-              {!bridgeVersion &&
-                "chrome://extensions (Edge는 edge://extensions)에서 jira-bridge-extension 폴더를 로드한 뒤 새로고침하세요."}
-              {isOutdated &&
-                "chrome://extensions에서 ReqOps Jira Bridge 카드의 새로고침(↻) 아이콘을 누른 뒤 이 페이지를 새로고침하세요."}
-              {bridgeVersion &&
-                !isOutdated &&
-                "사내 Jira의 <요구사항 접수> · <요구사항 개발> · <변경점 설계> 템플릿과 변경 전/후 비교 표를 정확히 채워 넣습니다."}
+            <span className={connectedUser ? styles.statusPillOk : styles.statusPillIdle}>
+              {connectedUser ? `✓ 연결됨 · ${connectedUser}` : "미연결 · 아래에서 바로 테스트"}
+            </span>
+          </div>
+
+          <div className={styles.fieldRow3}>
+            <div className={styles.field}>
+              <label className={styles.label} htmlFor="jira-base">
+                사내 Jira 기본 주소 *
+              </label>
+              <input
+                id="jira-base"
+                className={styles.input}
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="예: https://jira.semes.com 또는 https://.../jira"
+              />
+            </div>
+
+            <div className={styles.field}>
+              <label className={styles.label}>인증 방식</label>
+              <div className={styles.segRow} style={{ width: "100%" }}>
+                <button
+                  type="button"
+                  style={{ flex: 1 }}
+                  className={`${styles.segBtn} ${authType === "pat" ? styles.segBtnActive : ""}`}
+                  onClick={() => setAuthType("pat")}
+                >
+                  PAT 토큰 (권장)
+                </button>
+                <button
+                  type="button"
+                  style={{ flex: 1 }}
+                  className={`${styles.segBtn} ${authType === "basic" ? styles.segBtnActive : ""}`}
+                  onClick={() => setAuthType("basic")}
+                >
+                  ID / 비밀번호
+                </button>
+              </div>
+            </div>
+
+            <div className={styles.field} style={{ display: "flex", alignItems: "flex-end" }}>
+              <button
+                type="button"
+                className={styles.btnPrimary}
+                style={{ width: "100%" }}
+                disabled={connecting}
+                onClick={() => testConnection()}
+              >
+                {connecting ? "연결 확인 중..." : "연결 테스트 & 프로젝트 불러오기"}
+              </button>
             </div>
           </div>
-          <button type="button" className={styles.btnSecondary} onClick={pingBridge}>
-            연결 다시 확인
-          </button>
+
+          {authType === "pat" ? (
+            <div className={styles.field}>
+              <label className={styles.label} htmlFor="jira-pat">
+                Personal Access Token (PAT) *
+              </label>
+              <input
+                id="jira-pat"
+                type="password"
+                className={styles.input}
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="사내 Jira 우상단 프로필 → 개인 액세스 토큰(Personal Access Tokens)에서 발급한 토큰 붙여넣기"
+              />
+            </div>
+          ) : (
+            <div className={styles.fieldRow}>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="jira-user">
+                  Jira 아이디 / 사번 *
+                </label>
+                <input
+                  id="jira-user"
+                  className={styles.input}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="사내 Jira 로그인 아이디"
+                />
+              </div>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="jira-pass">
+                  비밀번호 *
+                </label>
+                <input
+                  id="jira-pass"
+                  type="password"
+                  className={styles.input}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+
+          {projects.length > 0 && (
+            <div className={styles.fieldRow} style={{ marginTop: 8 }}>
+              <div className={styles.field} style={{ marginBottom: 0 }}>
+                <label className={styles.label} htmlFor="jira-proj-sel">
+                  대상 Jira 프로젝트 (자동 조회됨)
+                </label>
+                <select
+                  id="jira-proj-sel"
+                  className={styles.select}
+                  value={projectKey}
+                  onChange={(e) => handleProjectChange(e.target.value)}
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.key}>
+                      [{p.key}] {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className={styles.field} style={{ marginBottom: 0 }}>
+                <label className={styles.label} htmlFor="jira-type-sel">
+                  이슈 유형 (자동 조회됨 · 숫자 ID 입력 불필요)
+                </label>
+                <select
+                  id="jira-type-sel"
+                  className={styles.select}
+                  value={issueTypeId}
+                  onChange={(e) => setIssueTypeId(e.target.value)}
+                >
+                  {(standardTypes.length ? standardTypes : issueTypes).map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} (ID: {t.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
         </section>
 
         <div className={styles.grid}>
-          {/* Left: Exact SEMES 3-section, 6-item Template Form */}
+          {/* STEP 2: SEMES 6-item Spec Editor + Live Preview */}
           <section className={styles.card}>
             <div className={styles.cardHead}>
-              <h1 className={styles.cardTitle}>사내 Jira 설명 템플릿 항목 입력 (더미)</h1>
+              <div className={styles.cardTitle}>
+                <span className={styles.stepBadge}>STEP 2</span>
+                사내 6항목 템플릿 + 변경 전/후 표 편집
+              </div>
+              <div className={styles.segRow}>
+                <button
+                  type="button"
+                  className={`${styles.segBtn} ${viewMode === "edit" ? styles.segBtnActive : ""}`}
+                  onClick={() => setViewMode("edit")}
+                >
+                  항목별 입력
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.segBtn} ${viewMode === "preview" ? styles.segBtnActive : ""}`}
+                  onClick={() => setViewMode("preview")}
+                >
+                  Jira 렌더링 미리보기
+                </button>
+              </div>
             </div>
 
             <div className={styles.presetRow}>
-              {DUMMY_PRESETS.map((preset) => (
+              {DUMMY_PRESETS.map((p) => (
                 <button
-                  key={preset.id}
+                  key={p.id}
                   type="button"
                   className={styles.presetBtn}
-                  onClick={() => applyPreset(preset)}
+                  onClick={() => {
+                    setSummary(p.summary);
+                    setTemplate(p.template);
+                    addLog(`'${p.label}' 더미 데이터 적용`);
+                  }}
                 >
-                  {preset.label}
+                  {p.label}
                 </button>
               ))}
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label} htmlFor="jira-url">
-                사내 Jira 주소 (URL) *
+              <label className={styles.label} htmlFor="issue-summary">
+                이슈 제목 (Summary) *
               </label>
               <input
-                id="jira-url"
+                id="issue-summary"
                 className={styles.input}
-                value={jiraBaseUrl}
-                onChange={(e) => setJiraBaseUrl(e.target.value)}
-                placeholder="예: https://jira.semes.com"
-              />
-            </div>
-
-            <div className={styles.fieldRow}>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="jira-project">
-                  프로젝트 키/이름 (선택)
-                </label>
-                <input
-                  id="jira-project"
-                  className={styles.input}
-                  value={projectKey}
-                  onChange={(e) => setProjectKey(e.target.value)}
-                  placeholder="비워두면 Jira 기본 프로젝트 유지"
-                />
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="jira-type">
-                  이슈 유형 (선택)
-                </label>
-                <input
-                  id="jira-type"
-                  className={styles.input}
-                  value={issueType}
-                  onChange={(e) => setIssueType(e.target.value)}
-                  placeholder="비워두면 기본 유형 유지"
-                />
-              </div>
-            </div>
-
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="jira-summary">
-                이슈 제목 (Summary)
-              </label>
-              <input
-                id="jira-summary"
-                className={styles.input}
+                style={{ fontWeight: 700 }}
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
               />
             </div>
 
-            {/* Section 1: <요구사항 접수> */}
-            <div style={{ fontWeight: 800, fontSize: 13, color: "#0052cc", margin: "14px 0 6px" }}>
-              &lt;요구사항 접수&gt;
-            </div>
-            <div className={styles.fieldRow}>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="f-symptom">
-                  1. 현상기록
-                </label>
-                <textarea
-                  id="f-symptom"
-                  className={styles.textarea}
-                  rows={3}
-                  value={template.symptom}
-                  onChange={(e) => updateField("symptom", e.target.value)}
-                />
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="f-improve">
-                  2. 개선 요청사항
-                </label>
-                <textarea
-                  id="f-improve"
-                  className={styles.textarea}
-                  rows={3}
-                  value={template.improvementReq}
-                  onChange={(e) => updateField("improvementReq", e.target.value)}
-                />
-              </div>
-            </div>
+            {viewMode === "edit" ? (
+              <>
+                <div className={styles.sectionDivider}>&lt;요구사항 접수&gt;</div>
+                <div className={styles.fieldRow}>
+                  <div className={styles.field}>
+                    <label className={styles.label}>1. 현상기록</label>
+                    <textarea
+                      className={styles.textarea}
+                      rows={3}
+                      value={template.symptom}
+                      onChange={(e) => updateField("symptom", e.target.value)}
+                    />
+                  </div>
+                  <div className={styles.field}>
+                    <label className={styles.label}>2. 개선 요청사항</label>
+                    <textarea
+                      className={styles.textarea}
+                      rows={3}
+                      value={template.improvementReq}
+                      onChange={(e) => updateField("improvementReq", e.target.value)}
+                    />
+                  </div>
+                </div>
 
-            {/* Section 2: <요구사항 개발> */}
-            <div style={{ fontWeight: 800, fontSize: 13, color: "#0052cc", margin: "6px 0 6px" }}>
-              &lt;요구사항 개발&gt;
-            </div>
-            <div className={styles.fieldRow}>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="f-scope">
-                  1. 변경 범위 입력
-                </label>
-                <textarea
-                  id="f-scope"
-                  className={styles.textarea}
-                  rows={3}
-                  value={template.changeScope}
-                  onChange={(e) => updateField("changeScope", e.target.value)}
-                />
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="f-const">
-                  2. 제약 사항 정의
-                </label>
-                <textarea
-                  id="f-const"
-                  className={styles.textarea}
-                  rows={3}
-                  value={template.constraintsNote}
-                  onChange={(e) => updateField("constraintsNote", e.target.value)}
-                />
-              </div>
-            </div>
+                <div className={styles.sectionDivider}>&lt;요구사항 개발&gt;</div>
+                <div className={styles.fieldRow}>
+                  <div className={styles.field}>
+                    <label className={styles.label}>1. 변경 범위 입력</label>
+                    <textarea
+                      className={styles.textarea}
+                      rows={3}
+                      value={template.changeScope}
+                      onChange={(e) => updateField("changeScope", e.target.value)}
+                    />
+                  </div>
+                  <div className={styles.field}>
+                    <label className={styles.label}>2. 제약 사항 정의</label>
+                    <textarea
+                      className={styles.textarea}
+                      rows={3}
+                      value={template.constraintsNote}
+                      onChange={(e) => updateField("constraintsNote", e.target.value)}
+                    />
+                  </div>
+                </div>
 
-            {/* Section 3: <변경점 설계> */}
-            <div style={{ fontWeight: 800, fontSize: 13, color: "#0052cc", margin: "6px 0 6px" }}>
-              &lt;변경점 설계&gt;
-            </div>
-            <div className={styles.fieldRow}>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="f-before">
-                  1. 변경 전
-                </label>
-                <textarea
-                  id="f-before"
-                  className={styles.textarea}
-                  rows={3}
-                  value={template.beforeState}
-                  onChange={(e) => updateField("beforeState", e.target.value)}
-                />
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="f-after">
-                  2. 변경 후
-                </label>
-                <textarea
-                  id="f-after"
-                  className={styles.textarea}
-                  rows={3}
-                  value={template.afterState}
-                  onChange={(e) => updateField("afterState", e.target.value)}
-                />
-              </div>
-            </div>
+                <div className={styles.sectionDivider}>&lt;변경점 설계&gt;</div>
+                <div className={styles.fieldRow}>
+                  <div className={styles.field}>
+                    <label className={styles.label}>1. 변경 전</label>
+                    <textarea
+                      className={styles.textarea}
+                      rows={3}
+                      value={template.beforeState}
+                      onChange={(e) => updateField("beforeState", e.target.value)}
+                    />
+                  </div>
+                  <div className={styles.field}>
+                    <label className={styles.label}>2. 변경 후</label>
+                    <textarea
+                      className={styles.textarea}
+                      rows={3}
+                      value={template.afterState}
+                      onChange={(e) => updateField("afterState", e.target.value)}
+                    />
+                  </div>
+                </div>
 
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 7,
-                padding: "11px 13px",
-                borderRadius: 10,
-                background: "#f8fafc",
-                border: "1px solid #e2e8f0",
-                fontSize: 12.8
-              }}
-            >
-              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontWeight: 600 }}>
-                <input
-                  type="checkbox"
-                  checked={includeTable}
-                  onChange={(e) => setIncludeTable(e.target.checked)}
-                />
-                &lt;변경점 설계&gt; 하단에 변경 전/후 비교 표 함께 채우기 ({template.changeTable.length}행)
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontWeight: 600 }}>
-                <input
-                  type="checkbox"
-                  checked={popupMode}
-                  onChange={(e) => setPopupMode(e.target.checked)}
-                />
-                이슈 만들기 전용 풀폭 팝업 창으로 열기 (만들기 후 자동 닫힘)
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontWeight: 600 }}>
-                <input
-                  type="checkbox"
-                  checked={visualFormat}
-                  onChange={(e) => setVisualFormat(e.target.checked)}
-                />
-                비주얼 서식 적용 (굵은 소제목 · 글머리 · 실제 표 렌더링)
-              </label>
-            </div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    marginTop: 8
+                  }}
+                >
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700 }}>
+                    <input
+                      type="checkbox"
+                      checked={includeTable}
+                      onChange={(e) => setIncludeTable(e.target.checked)}
+                    />
+                    변경 전/후 비교 표 포함 (Jira에서 실제 표로 렌더링됨)
+                  </label>
+                  {includeTable && (
+                    <button type="button" className={styles.btnSecondary} onClick={addTableRow}>
+                      + 표 행 추가
+                    </button>
+                  )}
+                </div>
 
+                {includeTable && (
+                  <table className={styles.editTable}>
+                    <thead>
+                      <tr>
+                        <th style={{ width: "24%" }}>항목</th>
+                        <th style={{ width: "38%" }}>변경 전 (AS-IS)</th>
+                        <th style={{ width: "38%" }}>변경 후 (TO-BE)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {template.changeTable.map((row, idx) => (
+                        <tr key={idx}>
+                          <td>
+                            <input
+                              value={row.item}
+                              onChange={(e) => updateTableRow(idx, "item", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              value={row.before}
+                              onChange={(e) => updateTableRow(idx, "before", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              value={row.after}
+                              onChange={(e) => updateTableRow(idx, "after", e.target.value)}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </>
+            ) : (
+              <div
+                className={styles.previewBox}
+                dangerouslySetInnerHTML={{ __html: buildRichHtml(template, includeTable) }}
+              />
+            )}
+
+            {/* Action Bar: Option A (Official REST API) + Option C (Rich HTML Clipboard Fallback) */}
             <div className={styles.actions}>
-              <span className={styles.hint} style={{ marginTop: 0 }}>
-                자동 저장 X — 사내 템플릿 채운 뒤 사용자가 직접 [만들기] 클릭
-              </span>
-              <button type="button" className={styles.btnPrimary} onClick={handleOpenRealJira}>
-                Jira 만들기 창 열고 사내 템플릿 채우기 ↗
+              <button type="button" className={styles.btnSecondary} onClick={copyRichFormatAndOpenJira}>
+                서식(표 포함) 복사 + Jira 열기 (방안 C)
               </button>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {!createdIssue ? (
+                  <button
+                    type="button"
+                    className={styles.btnPrimary}
+                    disabled={submitting || !connectedUser}
+                    onClick={() => submitToJira("create")}
+                  >
+                    {submitting ? "Jira에 올리는 중..." : "Jira에 올리고 바로 열기 (방안 A) ↗"}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.btnGreen}
+                      disabled={submitting}
+                      onClick={() => submitToJira("update")}
+                    >
+                      {submitting ? "업데이트 중..." : `${createdIssue.key} 내용 덮어쓰기 업데이트`}
+                    </button>
+                    {subtaskTypes.length > 0 && (
+                      <button
+                        type="button"
+                        className={styles.btnPrimary}
+                        disabled={submitting}
+                        onClick={() => submitToJira("subtask")}
+                      >
+                        하위 산출물(Sub-task) 1건 생성
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={styles.btnSecondary}
+                      onClick={() => {
+                        setCreatedIssue(null);
+                        setCreatedSubtask(null);
+                      }}
+                    >
+                      새 이슈로 다시
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </section>
 
-          {/* Right: Live Log & Reload Guide */}
-          <aside style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {/* Right: Live Results & Logs */}
+          <aside>
             <section className={styles.card}>
               <div className={styles.cardHead}>
-                <h2 className={styles.cardTitle}>실행 로그 &amp; 생성 결과</h2>
+                <h2 className={styles.cardTitle}>실행 결과 &amp; 로그</h2>
                 <button type="button" className={styles.btnSecondary} onClick={() => setLogs([])}>
-                  로그 지우기
+                  지우기
                 </button>
               </div>
 
               {error && <div className={styles.errorBox}>{error}</div>}
+              {notice && <div className={styles.toastOk}>{notice}</div>}
 
               {createdIssue && (
                 <div className={styles.createdBox}>
-                  <div className={styles.createdTitle}>
-                    ✓ 진짜 Jira에 이슈가 생성되었습니다: {createdIssue.issueKey}
+                  <div className={styles.createdTitle}>✓ 진짜 Jira 이슈 생성됨: {createdIssue.key}</div>
+                  <div style={{ fontSize: 12.2, color: "#047857", marginTop: 3 }}>
+                    왼쪽 내용을 수정하고 초록색 [덮어쓰기 업데이트]를 누르면 같은 이슈에 바로 반영됩니다.
                   </div>
-                  {createdIssue.issueUrl && (
-                    <a
-                      className={styles.createdLink}
-                      href={createdIssue.issueUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {createdIssue.issueKey} 바로 열기 ↗
-                    </a>
-                  )}
+                  <a
+                    className={styles.createdLink}
+                    href={createdIssue.browseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {createdIssue.key} 진짜 Jira에서 열기 ↗
+                  </a>
+                </div>
+              )}
+
+              {createdSubtask && (
+                <div className={styles.createdBox}>
+                  <div className={styles.createdTitle}>✓ 하위 산출물 생성됨: {createdSubtask.key}</div>
+                  <a
+                    className={styles.createdLink}
+                    href={createdSubtask.browseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {createdSubtask.key} 진짜 Jira에서 열기 ↗
+                  </a>
                 </div>
               )}
 
               <ul className={styles.logList}>
                 {logs.length === 0 ? (
                   <li className={styles.logEmpty}>
-                    왼쪽 파란 버튼을 누르면 에디터 감지 결과(iframe/textarea/비주얼 탭)와 채우기 결과가 여기에 표시됩니다.
+                    1) 위에서 사내 Jira 주소와 PAT를 넣고 [연결 테스트]를 누르세요.{"\n"}
+                    2) 프로젝트·이슈유형이 자동 로드되면 [Jira에 올리고 바로 열기] 클릭!{"\n"}
+                    3) PAT 없이 테스트하려면 [서식(표 포함) 복사 + Jira 열기]를 눌러 Ctrl+A → Ctrl+V 해보세요.
                   </li>
                 ) : (
                   logs.map((line, i) => <li key={i}>{line}</li>)
                 )}
               </ul>
-            </section>
-
-            <section className={styles.card}>
-              <h2 className={styles.cardTitle}>v{EXPECTED_BRIDGE_VERSION} 갱신 방법</h2>
-              <ol className={styles.steps}>
-                <li>
-                  <code>chrome://extensions</code> (Edge는 <code>edge://extensions</code>) 열기
-                </li>
-                <li>
-                  <strong>ReqOps Jira Bridge</strong> 카드의 <strong>새로고침(↻)</strong> 클릭 → 버전{" "}
-                  <code>{EXPECTED_BRIDGE_VERSION}</code> 확인
-                </li>
-                <li>이 페이지 새로고침 후 왼쪽 파란 버튼 클릭!</li>
-              </ol>
             </section>
           </aside>
         </div>

@@ -1,4 +1,6 @@
 spring:
+  config:
+    import: optional:file:.env[.properties]
   datasource:
     # Oracle 주소·계정은 gitignore 된 backend/.env 또는 실행 환경변수로만 주입한다.
     url: ${DB_URL:jdbc:oracle:thin:@localhost:1521/XEPDB1}

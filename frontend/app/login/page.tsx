@@ -131,7 +131,7 @@ export default function LoginPage() {
               textDecoration: "none"
             }}
           >
-            Jira 진짜 만들기 창 연동 테스트 (더미) →
+            Jira 공식 API · 서식 연동 테스트 →
           </Link>
         </div>
 
