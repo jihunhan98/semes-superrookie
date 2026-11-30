@@ -1,4 +1,4 @@
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 let lastReqopsTabId = null;
 let activePopupWindowId = null;
 let activePopupTabId = null;
@@ -45,13 +45,13 @@ function waitForTabComplete(tabId, timeoutMs = 20000) {
   });
 }
 
-async function getCenteredPopupBounds(reqopsTabId, width = 840, height = 860) {
+async function getCenteredPopupBounds(reqopsTabId, width = 960, height = 880) {
   try {
     const tab = reqopsTabId ? await chrome.tabs.get(reqopsTabId) : null;
     const win = tab?.windowId ? await chrome.windows.get(tab.windowId) : await chrome.windows.getLastFocused();
     if (win && typeof win.left === "number" && typeof win.top === "number") {
-      const left = Math.max(0, Math.round(win.left + ((win.width || 1280) - width) / 2));
-      const top = Math.max(0, Math.round(win.top + ((win.height || 900) - height) / 2));
+      const left = Math.max(0, Math.round(win.left + ((win.width || 1360) - width) / 2));
+      const top = Math.max(0, Math.round(win.top + ((win.height || 920) - height) / 2));
       return { left, top, width, height };
     }
   } catch (_) {}
@@ -65,7 +65,7 @@ async function openInDedicatedPopup(rawUrl, reqopsTabId) {
       const existingWin = await chrome.windows.get(activePopupWindowId, { populate: true });
       const existingTab = existingWin?.tabs?.find((t) => t.id === activePopupTabId);
       if (existingTab && existingTab.id) {
-        await chrome.windows.update(activePopupWindowId, { focused: true });
+        await chrome.windows.update(activePopupWindowId, { focused: true, width: 960, height: 880 });
         notifyReqops(reqopsTabId, "LOG", { text: "열려 있는 Jira 전용 팝업 창을 재사용합니다." });
         return existingTab.id;
       }
@@ -75,7 +75,7 @@ async function openInDedicatedPopup(rawUrl, reqopsTabId) {
     }
   }
 
-  const bounds = await getCenteredPopupBounds(reqopsTabId, 840, 860);
+  const bounds = await getCenteredPopupBounds(reqopsTabId, 960, 880);
   notifyReqops(reqopsTabId, "LOG", {
     text: `ReqOps 전용 미니 팝업 창(${bounds.width}×${bounds.height})으로 Jira 만들기 창을 엽니다.`
   });

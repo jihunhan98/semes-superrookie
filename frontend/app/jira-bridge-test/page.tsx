@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import styles from "./JiraBridgeTest.module.css";
 
-const EXPECTED_BRIDGE_VERSION = "0.2.0";
+const EXPECTED_BRIDGE_VERSION = "0.3.0";
 
 type Preset = {
   id: string;
@@ -16,45 +16,92 @@ type Preset = {
 const DUMMY_PRESETS: Preset[] = [
   {
     id: "dev-issue",
-    label: "프리셋 1 · 개발 이슈 더미",
-    summary: "[ReqOps 테스트] 우선순위(1~99)·맨해튼 거리 기반 AMR 태스크 할당 엔진",
-    description: `h2. 1. 현상 (AS-IS)
-신규 반송 요청이 집중될 때 단순 FIFO 배정으로 인해 긴급 태스크가 지연되고 원거리 AMR이 불필요하게 이동함.
+    label: "프리셋 1 · 개발 이슈 (표준 규격)",
+    summary: "[VCS] 우선순위(1~99)·선요청·맨해튼 거리 기반 AMR 태스크 할당 엔진",
+    description: `{panel:title=핵심 변경 요약|borderStyle=solid|borderColor=#bfd9ff|titleBGColor=#e9f2ff|bgColor=#f4f8ff}
+대기 중인 반송 태스크를 *우선순위(1~99, 낮을수록 우선)* 및 *선요청 순*으로 정렬하고, Auto·미작업 상태의 가용 AMR 중 출발지까지 *맨해튼 거리*가 가장 가까운 호기에 자동 할당합니다.
+{panel}
 
-h2. 2. 개선 요구 (TO-BE)
-- 태스크 우선순위 값(1~99, 낮을수록 우선) 오름차순으로 정렬하고 동점 시 먼저 요청된 태스크를 우선 할당한다.
-- Auto 상태이며 수행 중인 작업이 없는 가용 AMR 중 출발지까지 맨해튼 거리가 가장 짧은 AMR을 선택한다.
+||항목||내용||
+|연관 요구사항|REQ-01 (세부 항목 #1 ~ #5, #7 ~ #11)|
+|대상 모듈|VCS Core · TaskDispatcher · EligibilityFilter|
+|변경 유형|기능 고도화 (반송 할당 정책)|
 
-h2. 3. 완료 기준 (AC)
-- 우선순위 1~99 범위 검증 및 예외 로그 기록
-- 호기별 최소 SOC · 자재 ID · 입출고지 와일드카드 제한 조건 반영`
+h3. 1. 현상 및 문제점 (AS-IS)
+* 신규 반송 태스크가 집중될 때 단순 FIFO 배정으로 긴급 태스크가 지연됨
+* 원거리 AMR이 불필요하게 할당되어 전체 반송 사이클 타임이 증가함
+* 최소 SOC·자재 ID·입출고지 제한 조건 변경 시 VCS 재기동이 필요함
+
+----
+
+h3. 2. 개선 요구사항 (TO-BE)
+# 태스크 우선순위 값 {{1 ~ 99}} 기준 *오름차순* 정렬 (값이 낮을수록 우선 할당)
+# 우선순위가 동일할 경우 *먼저 요청된 태스크(createdAt 오름차순)* 우선 할당
+# 가용 AMR(Auto 상태 · 현재 수행 중인 작업 없음) 중 출발지까지 *맨해튼 거리(|Δx|+|Δy|)* 최단 호기 선택
+# 호기별 최소 SOC · 제한 자재 ID · 입출고지 와일드카드({{*}}, {{?}}) 정책을 무중단으로 상시 반영
+
+----
+
+h3. 3. 변경 대상 및 범위
+||대상 컴포넌트||주요 변경 내용||비고||
+|{{PriorityTaskQueue}}|우선순위(1~99) + 요청 시각 복합 정렬 적용|범위 외 값 검증 포함|
+|{{EligibilityFilter}}|최소 SOC · 자재 ID · 입출고지 와일드카드 필터링|무중단 캐시 리로드|
+|{{ManhattanDistanceCalc}}|AMR 현재 좌표 ↔ 출발지 맨해튼 거리 산출|동점 시 호기 번호 오름차순|
+
+----
+
+h3. 4. 완료 기준 (Acceptance Criteria)
+||검증 항목||통과 기준||예외 처리||
+|우선순위 정렬|1~99 낮은 값 우선, 동점 시 선요청 우선 배정|범위 초과 시 {{VALIDATION_ERROR}} 반환|
+|가용 AMR 필터|최소 SOC 미만·제한 자재·금지 입출고지 호기 제외|가용 AMR 0대 시 {{PENDING}} 큐 유지 후 재평가|
+|응답 성능|대기 500건 · AMR 100대 기준 P99 할당 지연 ≤ 100ms|중복 할당 0건 (원자적 락 보장)|`
   },
   {
     id: "artifact-fr",
-    label: "프리셋 2 · 기능 요구사항(FR) 표 포함 더미",
-    summary: "[FR][ReqOps 테스트] AMR 알람 발생·조치 후 기존 태스크 자동 재할당 명세",
-    description: `h2. 요구사항 개요
-AMR이 반송 태스크 진행 중 알람이 발생하고 조치(Clear) 완료되면, 진행 중이던 기존 태스크를 해당 AMR에 자동 재할당한다.
+    label: "프리셋 2 · 기능 요구사항(FR) 산출물",
+    summary: "[FR] AMR 태스크 진행 중 알람 발생·조치 후 기존 태스크 자동 재할당 명세",
+    description: `{panel:title=기능 요구사항 개요|borderStyle=solid|borderColor=#bfd9ff|titleBGColor=#e9f2ff|bgColor=#f4f8ff}
+AMR이 반송 태스크를 수행하는 도중 알람이 발생하고 조치(Clear)가 완료되면, 보류된 *기존 진행 태스크*를 해당 AMR에 최우선으로 자동 재할당합니다.
+{panel}
 
-h2. 동작 시나리오
-||유형||선행 조건||수행 시나리오||후행 조건||
-|기본 동작|AMR 작업 중 알람 발생 후 조치 완료|보류 스냅샷에서 기존 태스크를 조회해 해당 AMR에 최우선 재할당|AMR이 기존 Step을 재개하고 VCS_STEPCHANGE_RPT 보고|
-|예외 동작|알람 조치 전 기존 태스크가 취소(ABORTED)|재할당을 수행하지 않고 AMR을 유휴 상태로 전환|중복/오할당 0건 보장|`
+h3. 1. 제약 조건
+* 알람 조치 후 해당 AMR이 *Auto 상태*이며 *호기별 최소 SOC* 기준을 충족할 때만 재할당 수행
+* 알람 조치 이전에 기존 태스크가 이미 취소({{ABORTED}})된 경우 재할당 금지 및 유휴 전환
+* 원복 재할당 시점과 결과 코드를 VCS 이벤트 로그에 영구 기록
+
+----
+
+h3. 2. 동작 시나리오
+||구분||선행 조건||수행 시나리오||후행 조건||
+|기본 동작|AMR 작업 중 알람 발생 후 운영자가 조치 완료|보류 스냅샷에서 기존 태스크를 조회해 해당 AMR에 최우선 재할당하고 {{VCS_STEPCHANGE_RPT}} 전송|AMR이 기존 반송 Step을 정상 재개함|
+|변형 동작|알람 조치 시점에 대기 큐에 다른 긴급 태스크 존재|신규 태스크보다 진행 중이던 *기존 태스크*를 해당 AMR에 우선 배정함|기존 자재 적재·반송 정합성 유지|
+|예외 동작|알람 해제 후 최소 SOC 미달 또는 기존 태스크 {{ABORTED}}|재할당을 수행하지 않고 예외 사유 코드 기록 후 충전/유휴 전환|중복·오할당 0건 보장|`
   },
   {
     id: "artifact-dd",
-    label: "프리셋 3 · 상세 설계(DD) 코드박스 포함 더미",
-    summary: "[DD][ReqOps 테스트] newAMOS ↔ VCS 반송 제어 시퀀스 상세 설계",
-    description: `h2. 상세 설계 개요
-newAMOS가 AMOS_ORDER_REQ로 Job을 지시하고 VCS가 VCS_ORDER_REQ로 응답한 뒤, AMR Step 변경마다 VCS_STEPCHANGE_RPT → AMOS_STEPCHANGE_REP 흐름을 처리한다.
+    label: "프리셋 3 · 상세 설계(DD) 산출물",
+    summary: "[DD] newAMOS ↔ VCS 반송 지시 및 Step 보고 시퀀스 상세 설계",
+    description: `{panel:title=상세 설계 요약|borderStyle=solid|borderColor=#bfd9ff|titleBGColor=#e9f2ff|bgColor=#f4f8ff}
+{{newAMOS}}와 {{VCS}} 간 Job 지시({{AMOS_ORDER_REQ}} → {{VCS_ORDER_REQ}}) 및 5단계 AMR Step({{ASSIGNED}}, {{MOVE_TO_LOAD}}, {{LOAD}}, {{MOVE_TO_UNLOAD}}, {{UNLOAD}}) 보고 흐름을 정의합니다.
+{panel}
 
-h2. 메시지 흐름 (TO-BE)
-{code}
-newAMOS -> VCS: AMOS_ORDER_REQ (priority 1~99)
-VCS -> newAMOS: VCS_ORDER_REQ (수신 응답)
-VCS -> AMR: ASSIGNED / MOVE_TO_LOAD / LOAD / MOVE_TO_UNLOAD / UNLOAD
-VCS -> newAMOS: VCS_STEPCHANGE_RPT (실제 Step명 표시)
-newAMOS -> VCS: AMOS_STEPCHANGE_REP
+h3. 1. 주요 컴포넌트 역할
+||컴포넌트||책임||연동 인터페이스||
+|{{OrderReceiver}}|Job 수신 및 유효성 검증 후 즉시 수신 응답|{{AMOS_ORDER_REQ}} / {{VCS_ORDER_REQ}}|
+|{{StepReportDispatcher}}|AMR Step 전이 시 실제 Step명 포함 보고|{{VCS_STEPCHANGE_RPT}} / {{AMOS_STEPCHANGE_REP}}|
+|{{DockingCoordinator}}|Stocker 도킹 요청 vs Prober 도킹 완료 분기|{{AMOS_DOCKING_REQ}} / {{VCS_INFORM_RPT}}|
+
+----
+
+h3. 2. TO-BE 메시지 시퀀스
+{code:title=newAMOS ↔ VCS 표준 반송 흐름}
+newAMOS -> VCS     : AMOS_ORDER_REQ (priority: 1~99, source, dest)
+VCS     -> newAMOS : VCS_ORDER_REQ (ACK)
+[AMR 동작]          : 주행 개시 · 도킹 · 작업 수행 (메시지 미표시)
+VCS     -> newAMOS : VCS_STEPCHANGE_RPT (Step: ASSIGNED -> MOVE_TO_LOAD -> LOAD)
+newAMOS -> VCS     : AMOS_STEPCHANGE_REP
+VCS     -> newAMOS : VCS_LOADCOMPLETE_RPT
+newAMOS -> VCS     : VCS_LOADCOMPLETE_REP
 {code}`
   }
 ];
