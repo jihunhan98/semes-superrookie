@@ -1,4 +1,4 @@
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 let lastReqopsTabId = null;
 let activePopupWindowId = null;
 let activePopupTabId = null;
@@ -76,7 +76,7 @@ async function openInDedicatedPopup(rawUrl, reqopsTabId) {
 
   const bounds = await getCenteredPopupBounds(reqopsTabId, 980, 880);
   notifyReqops(reqopsTabId, "LOG", {
-    text: `ReqOps 전용 미니 팝업 창(${bounds.width}×${bounds.height})으로 Jira 만들기 창을 엽니다.`
+    text: `ReqOps 전용 팝업 창(${bounds.width}×${bounds.height})으로 Jira 만들기 창을 엽니다.`
   });
 
   const win = await chrome.windows.create({
@@ -140,7 +140,7 @@ async function openAndPrefill(payload, reqopsTabId) {
     : await openInRegularTab(rawUrl, reqopsTabId);
 
   await waitForTabComplete(jiraTabId);
-  notifyReqops(reqopsTabId, "LOG", { text: "Jira 로드 완료 — 만들기 창 표시 및 서식 입력 진행 중..." });
+  notifyReqops(reqopsTabId, "LOG", { text: "Jira 로드 완료 — 사내 템플릿 확인 후 내용 채우기 시작" });
 
   await chrome.scripting.executeScript({
     target: { tabId: jiraTabId },
@@ -149,10 +149,10 @@ async function openAndPrefill(payload, reqopsTabId) {
 }
 
 /**
- * Executed inside Jira's MAIN JS world so we can directly call Jira's native
- * TinyMCE editor API (window.tinymce) and jQuery (window.AJS.$) to inject real
- * formatted headings, bordered tables, panels, and lists — or fall back to
- * clean zero-markup plain text when the Jira field has no rich-text editor.
+ * Executed inside Jira's MAIN world.
+ * Finds the ACTUAL active editor for the Description field (whether Visual TinyMCE iframe,
+ * contenteditable, or Text textarea) and writes the SEMES-formatted content reliably without
+ * breaking or leaving it empty.
  */
 async function injectDescriptionInMainWorld(args) {
   const { html, wikiText, plainText, preferVisual } = args;
@@ -165,36 +165,76 @@ async function injectDescriptionInMainWorld(args) {
     document.querySelector('[role="dialog"]') ||
     document;
 
-  const findTab = (mode) => {
-    const byAttr =
-      root.querySelector(`#description-wiki-edit li[data-mode="${mode}"] a`) ||
-      root.querySelector(`#description-wiki-edit button[data-mode="${mode}"]`) ||
-      root.querySelector(`.wiki-edit-operation-tabs li[data-mode="${mode}"] a`) ||
-      root.querySelector(`.wiki-edit-operation-tabs button[data-mode="${mode}"]`) ||
-      root.querySelector(`[data-mode="${mode}"] a, button[data-mode="${mode}"]`);
-    if (byAttr) return byAttr;
-    const words = mode === "source" ? ["텍스트", "text"] : ["비주얼", "visual"];
-    return Array.from(root.querySelectorAll("a, button")).find((el) =>
-      words.includes((el.textContent || "").trim().toLowerCase())
-    );
+  const isVisible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const s = window.getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
+  };
+
+  // Find ANY editable iframe inside the description area (works on Jira DC 8/9/10 regardless of class names!)
+  const findEditableIframe = () => {
+    const scope = root.querySelector("#description-wiki-edit, .jira-wikifield, [data-field-id='description']") || root;
+    const iframes = Array.from(scope.querySelectorAll("iframe"));
+    for (const f of iframes) {
+      try {
+        const doc = f.contentDocument;
+        const body = doc?.body;
+        if (!body) continue;
+        if (body.isContentEditable || body.getAttribute("contenteditable") === "true" || doc.designMode === "on") {
+          return { iframe: f, doc, body, visible: isVisible(f) };
+        }
+      } catch (_) {}
+    }
+    return null;
   };
 
   const findTinyMceEditor = () => {
-    const tm = window.tinymce || window.tinyMCE;
-    if (!tm) return null;
-    const direct = typeof tm.get === "function" ? tm.get("description") : null;
-    if (direct && !direct.isHidden?.()) return direct;
-    const list = Array.isArray(tm.editors) ? tm.editors : [];
-    const byName = list.find(
-      (ed) =>
-        ed &&
-        (String(ed.id || "").toLowerCase().includes("description") ||
-          ed.targetElm?.id === "description" ||
-          ed.targetElm?.name === "description")
+    const candidates = [window.tinymce, window.tinyMCE];
+    // Jira DC 9/10 sometimes stores tinymce inside AMD module or iframe window
+    if (typeof window.require === "function") {
+      try {
+        const mod = window.require("jira/editor/tinymce") || window.require("tinymce");
+        if (mod) candidates.push(mod);
+      } catch (_) {}
+    }
+    for (const tm of candidates) {
+      if (!tm) continue;
+      if (typeof tm.get === "function") {
+        const ed = tm.get("description");
+        if (ed) return ed;
+      }
+      if (Array.isArray(tm.editors) && tm.editors.length) {
+        const match = tm.editors.find(
+          (e) => e && (String(e.id || "").includes("description") || e.targetElm?.name === "description")
+        );
+        if (match) return match;
+        return tm.editors[0];
+      }
+      if (tm.activeEditor) return tm.activeEditor;
+    }
+    return null;
+  };
+
+  const findContentEditable = () => {
+    const scope = root.querySelector("#description-wiki-edit, .jira-wikifield, [data-field-id='description']") || root;
+    const el =
+      scope.querySelector('[contenteditable="true"]') ||
+      root.querySelector('[data-testid*="description"] [contenteditable="true"]');
+    return el && isVisible(el) ? el : null;
+  };
+
+  const findTab = (mode) => {
+    const scope = root.querySelector("#description-wiki-edit, .jira-wikifield") || root;
+    const byAttr =
+      scope.querySelector(`li[data-mode="${mode}"] a`) ||
+      scope.querySelector(`button[data-mode="${mode}"]`) ||
+      scope.querySelector(`[data-mode="${mode}"]`);
+    if (byAttr) return byAttr;
+    const words = mode === "source" ? ["텍스트", "text"] : ["비주얼", "visual"];
+    return Array.from(scope.querySelectorAll("a, button")).find((el) =>
+      words.includes((el.textContent || "").trim().toLowerCase())
     );
-    if (byName) return byName;
-    if (tm.activeEditor) return tm.activeEditor;
-    return list[0] || null;
   };
 
   const setTextareaValue = (ta, value) => {
@@ -203,6 +243,7 @@ async function injectDescriptionInMainWorld(args) {
     else ta.value = value;
     ta.dispatchEvent(new Event("input", { bubbles: true }));
     ta.dispatchEvent(new Event("change", { bubbles: true }));
+    ta.dispatchEvent(new Event("blur", { bubbles: true }));
     if (window.AJS?.$) {
       try {
         window.AJS.$(ta).val(value).trigger("input").trigger("change");
@@ -210,96 +251,132 @@ async function injectDescriptionInMainWorld(args) {
     }
   };
 
-  const hasTinymce = Boolean(window.tinymce || window.tinyMCE);
-  const visualTab = findTab("wysiwyg");
-  const textTab = findTab("source");
+  const writeIntoEditableIframe = (info) => {
+    const { doc, body } = info;
+    body.focus();
+    // Use execCommand('insertHTML') first so TinyMCE/CKEditor treats it as a real user edit and syncs on submit!
+    let inserted = false;
+    try {
+      const sel = doc.getSelection();
+      const range = doc.createRange();
+      range.selectNodeContents(body);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      inserted = doc.execCommand("insertHTML", false, html);
+    } catch (_) {}
+
+    if (!inserted || !(body.textContent || "").includes("요구사항")) {
+      body.innerHTML = html;
+    }
+
+    body.dispatchEvent(new Event("input", { bubbles: true }));
+    body.dispatchEvent(new Event("change", { bubbles: true }));
+    body.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+  };
+
+  // Wait briefly for SEMES Jira's default description template (<요구사항 접수>...) to finish initializing
+  await sleep(500);
+
   const textarea =
     root.querySelector("textarea#description") ||
     root.querySelector('textarea[name="description"]');
+  let iframeInfo = findEditableIframe();
+  let ceEl = findContentEditable();
+  const visualTab = findTab("wysiwyg");
+  const textTab = findTab("source");
+  const tmEditor = findTinyMceEditor();
 
-  const diag = `tinymce=${hasTinymce}, visualTab=${Boolean(visualTab)}, textTab=${Boolean(textTab)}, textarea=${Boolean(textarea)}`;
+  const diag = `tm=${Boolean(tmEditor)}, iframe=${Boolean(iframeInfo)}(vis=${Boolean(iframeInfo?.visible)}), ce=${Boolean(
+    ceEl
+  )}, ta=${Boolean(textarea)}(vis=${isVisible(textarea)}), vTab=${Boolean(visualTab)}, tTab=${Boolean(textTab)}`;
 
-  // 1. Ensure Visual tab is active if Jira has Visual/Text tabs and preferVisual is ON
-  if (preferVisual && visualTab) {
+  // Case 1: TinyMCE JS instance found directly
+  if (preferVisual && tmEditor && typeof tmEditor.setContent === "function") {
     try {
-      visualTab.click();
-      if (window.AJS?.$) window.AJS.$(visualTab).trigger("click");
+      tmEditor.focus?.();
+      tmEditor.setContent(html, { format: "html" });
+      tmEditor.fire?.("input");
+      tmEditor.fire?.("change");
+      tmEditor.nodeChanged?.();
+      tmEditor.save?.();
+      if (textarea && !textarea.value.trim()) {
+        setTextareaValue(textarea, wikiText);
+      }
+      return { ok: true, mode: "tinymce-api-html", diag };
     } catch (_) {}
-    await sleep(450);
   }
 
-  // 2. Priority 1: Direct TinyMCE API injection in MAIN world (best for Jira Data Center 8/9/10!)
-  if (preferVisual) {
-    let editor = findTinyMceEditor();
-    if (!editor && (hasTinymce || visualTab)) {
-      for (let i = 0; i < 10 && !editor; i++) {
-        await sleep(150);
-        editor = findTinyMceEditor();
-      }
-    }
-    if (editor && typeof editor.setContent === "function") {
-      try {
-        editor.focus?.();
-        editor.setContent(html, { format: "html" });
-        editor.fire?.("input");
-        editor.fire?.("change");
-        editor.nodeChanged?.();
-        editor.save?.();
-        return { ok: true, mode: "main-tinymce-api", diag };
-      } catch (e) {
-        // continue to fallback
-      }
-    }
+  // Case 2: Editable Visual iframe is ALREADY visible (standard Jira DC Visual editor!)
+  if (preferVisual && iframeInfo && iframeInfo.visible) {
+    writeIntoEditableIframe(iframeInfo);
+    // Keep underlying textarea synchronized as well in case submit reads textarea directly
+    if (textarea) setTextareaValue(textarea, wikiText);
+    return { ok: true, mode: "visual-iframe-insertHTML", diag };
   }
 
-  // 3. Priority 2: TinyMCE iframe or contenteditable Rich Editor (Jira Cloud / CKEditor / ProseMirror)
-  if (preferVisual) {
-    const iframe =
-      root.querySelector("#description-wiki-edit iframe") ||
-      root.querySelector(".tox-edit-area iframe") ||
-      root.querySelector('iframe[id*="mce"]');
-    if (iframe && iframe.contentDocument && iframe.contentDocument.body) {
-      const body = iframe.contentDocument.body;
-      body.focus();
-      body.innerHTML = html;
-      body.dispatchEvent(new Event("input", { bubbles: true }));
-      body.dispatchEvent(new Event("change", { bubbles: true }));
-      return { ok: true, mode: "main-iframe-html", diag };
+  // Case 3: ContentEditable rich editor is visible (ProseMirror / AkEditor / CKEditor)
+  if (preferVisual && ceEl) {
+    ceEl.focus();
+    let ok = false;
+    try {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(ceEl);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      ok = document.execCommand("insertHTML", false, html);
+    } catch (_) {}
+    if (!ok || !(ceEl.textContent || "").includes("요구사항")) {
+      ceEl.innerHTML = html;
     }
-
-    const editable =
-      root.querySelector('[data-testid*="description"] [contenteditable="true"]') ||
-      root.querySelector('.ak-editor-content-area [contenteditable="true"]') ||
-      root.querySelector('[contenteditable="true"]');
-    if (editable) {
-      editable.focus();
-      try {
-        const dt = new DataTransfer();
-        dt.setData("text/html", html);
-        dt.setData("text/plain", plainText);
-        const evt = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
-        editable.innerHTML = "";
-        editable.dispatchEvent(evt);
-      } catch (_) {}
-      if (!editable.textContent || !editable.textContent.trim()) {
-        editable.innerHTML = html;
-      }
-      editable.dispatchEvent(new Event("input", { bubbles: true }));
-      return { ok: true, mode: "main-contenteditable-html", diag };
-    }
+    ceEl.dispatchEvent(new Event("input", { bubbles: true }));
+    if (textarea) setTextareaValue(textarea, wikiText);
+    return { ok: true, mode: "contenteditable-insertHTML", diag };
   }
 
-  // 4. Priority 3: Plain textarea (NO Visual editor available -> inject clean zero-markup plain text!)
-  // NOTE: If user specifically disabled visualFormat and textTab exists, use raw wikiText;
-  // otherwise use clean plainText so zero ugly "||" or "h3." or "{panel}" symbols appear!
+  // Case 4: Textarea is currently visible!
+  // If Jira has Visual/Text tabs and preferVisual is ON:
+  //   1) Fill textarea with Jira Wiki syntax (so even if Visual tab fails, it is 100% filled!)
+  //   2) Click Visual tab so Jira's own converter renders real headings & tables!
+  //   3) If Visual iframe appears and still shows raw markup, upgrade via insertHTML!
   if (textarea) {
-    const useWiki = !preferVisual && Boolean(textTab);
+    const hasWikiTabs = Boolean(visualTab && textTab);
     textarea.focus();
-    setTextareaValue(textarea, useWiki ? wikiText : plainText);
-    return { ok: true, mode: useWiki ? "wiki-raw" : "plain-structured-clean", diag };
+    setTextareaValue(textarea, hasWikiTabs ? wikiText : plainText);
+
+    if (preferVisual && visualTab) {
+      try {
+        visualTab.click();
+        if (window.AJS?.$) window.AJS.$(visualTab).trigger("click");
+      } catch (_) {}
+
+      // Wait up to 1.5s for Visual iframe to appear after tab switch
+      for (let i = 0; i < 10; i++) {
+        await sleep(150);
+        iframeInfo = findEditableIframe();
+        if (iframeInfo && iframeInfo.visible) break;
+      }
+
+      if (iframeInfo && iframeInfo.visible) {
+        const rendered = (iframeInfo.body.textContent || "").trim();
+        if (!rendered || rendered.includes("||") || rendered.includes("h3.")) {
+          writeIntoEditableIframe(iframeInfo);
+          return { ok: true, mode: "tab-switch-iframe-html", diag };
+        }
+        return { ok: true, mode: "tab-switch-jira-visual", diag };
+      }
+
+      // If Visual tab didn't reveal an iframe and textarea is still visible, ensure clean plain text if no wiki renderer
+      if (isVisible(textarea) && !hasWikiTabs) {
+        setTextareaValue(textarea, plainText);
+      }
+      return { ok: true, mode: "textarea-wiki-filled", diag };
+    }
+
+    return { ok: true, mode: hasWikiTabs ? "textarea-wiki" : "textarea-clean-plain", diag };
   }
 
-  return { ok: false, mode: "not-found", diag };
+  return { ok: false, mode: "no-editor-found", diag };
 }
 
 chrome.windows.onRemoved.addListener((windowId) => {

@@ -4,105 +4,98 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import styles from "./JiraBridgeTest.module.css";
 
-const EXPECTED_BRIDGE_VERSION = "0.4.0";
+const EXPECTED_BRIDGE_VERSION = "0.5.0";
+
+type TableRow = {
+  item: string;
+  before: string;
+  after: string;
+};
+
+type SemesTemplate = {
+  symptom: string;
+  improvementReq: string;
+  changeScope: string;
+  constraintsNote: string;
+  beforeState: string;
+  afterState: string;
+  changeTable: TableRow[];
+};
 
 type Preset = {
   id: string;
   label: string;
   summary: string;
-  description: string;
+  template: SemesTemplate;
 };
 
 const DUMMY_PRESETS: Preset[] = [
   {
-    id: "dev-issue",
-    label: "프리셋 1 · 개발 이슈 (표준 규격)",
+    id: "amr-assign",
+    label: "프리셋 1 · AMR 태스크 할당 엔진",
     summary: "[VCS] 우선순위(1~99)·선요청·맨해튼 거리 기반 AMR 태스크 할당 엔진",
-    description: `{panel:title=핵심 변경 요약|borderStyle=solid|borderColor=#bfd9ff|titleBGColor=#e9f2ff|bgColor=#f4f8ff}
-대기 중인 반송 태스크를 *우선순위(1~99, 낮을수록 우선)* 및 *선요청 순*으로 정렬하고, Auto·미작업 상태의 가용 AMR 중 출발지까지 *맨해튼 거리*가 가장 가까운 호기에 자동 할당합니다.
-{panel}
-
-||항목||내용||
-|연관 요구사항|REQ-01 (세부 항목 #1 ~ #5, #7 ~ #11)|
-|대상 모듈|VCS Core · TaskDispatcher · EligibilityFilter|
-|변경 유형|기능 고도화 (반송 할당 정책)|
-
-h3. 1. 현상 및 문제점 (AS-IS)
-* 신규 반송 태스크가 집중될 때 단순 FIFO 배정으로 긴급 태스크가 지연됨
-* 원거리 AMR이 불필요하게 할당되어 전체 반송 사이클 타임이 증가함
-* 최소 SOC·자재 ID·입출고지 제한 조건 변경 시 VCS 재기동이 필요함
-
-----
-
-h3. 2. 개선 요구사항 (TO-BE)
-# 태스크 우선순위 값 {{1 ~ 99}} 기준 *오름차순* 정렬 (값이 낮을수록 우선 할당)
-# 우선순위가 동일할 경우 *먼저 요청된 태스크(createdAt 오름차순)* 우선 할당
-# 가용 AMR(Auto 상태 · 현재 수행 중인 작업 없음) 중 출발지까지 *맨해튼 거리(|Δx|+|Δy|)* 최단 호기 선택
-# 호기별 최소 SOC · 제한 자재 ID · 입출고지 와일드카드({{*}}, {{?}}) 정책을 무중단으로 상시 반영
-
-----
-
-h3. 3. 변경 대상 및 범위
-||대상 컴포넌트||주요 변경 내용||비고||
-|{{PriorityTaskQueue}}|우선순위(1~99) + 요청 시각 복합 정렬 적용|범위 외 값 검증 포함|
-|{{EligibilityFilter}}|최소 SOC · 자재 ID · 입출고지 와일드카드 필터링|무중단 캐시 리로드|
-|{{ManhattanDistanceCalc}}|AMR 현재 좌표 ↔ 출발지 맨해튼 거리 산출|동점 시 호기 번호 오름차순|
-
-----
-
-h3. 4. 완료 기준 (Acceptance Criteria)
-||검증 항목||통과 기준||예외 처리||
-|우선순위 정렬|1~99 낮은 값 우선, 동점 시 선요청 우선 배정|범위 초과 시 {{VALIDATION_ERROR}} 반환|
-|가용 AMR 필터|최소 SOC 미만·제한 자재·금지 입출고지 호기 제외|가용 AMR 0대 시 {{PENDING}} 큐 유지 후 재평가|
-|응답 성능|대기 500건 · AMR 100대 기준 P99 할당 지연 ≤ 100ms|중복 할당 0건 (원자적 락 보장)|`
+    template: {
+      symptom:
+        "신규 반송 태스크가 집중될 때 단순 FIFO 배정으로 긴급 태스크가 지연됨\n원거리 AMR이 할당되어 전체 반송 사이클 타임이 증가함\n최소 SOC·자재 ID·입출고지 제한 조건 변경 시 VCS 재기동이 필요함",
+      improvementReq:
+        "태스크 우선순위(1~99, 낮은 값 우선) 및 동점 시 선요청 순으로 정렬\nAuto·미작업 가용 AMR 중 출발지까지 맨해튼 거리가 가장 가까운 호기 선택\n호기별 최소 SOC · 자재 ID · 입출고지 와일드카드(*, ?) 제한 정책 상시 변경 지원",
+      changeScope:
+        "PriorityTaskQueue: 우선순위(1~99) + 요청 시각 복합 정렬기 구현\nEligibilityFilter: 최소 SOC · 자재 ID · 입출고지 와일드카드 필터 추가\nManhattanDistanceCalculator: AMR 현재 좌표 ↔ 출발지 최단 거리 산출",
+      constraintsNote:
+        "우선순위 1~99 범위 초과 입력 시 VALIDATION_ERROR 반환\n대기 500건 · 활성 AMR 100대 기준 P99 할당 연산 100ms 이내 완료\n동일 AMR 중복 할당 0건 보장 및 IDLE 조건은 고객 최종 확정 전 설정 플래그 분리",
+      beforeState:
+        "대기 태스크를 요청 순서(FIFO)로만 꺼내어 첫 번째 가용 AMR에 일괄 배정\n할당 제한 조건(SOC·자재·입출고지) 변경 시 설정 파일 수정 후 재기동 필요",
+      afterState:
+        "우선순위(1~99 오름차순) → 선요청 → 가용 AMR 필터 → 맨해튼 거리 최단 호기 매칭\n운영 화면에서 할당 제한 정책 변경 시 1초 이내 무중단 반영",
+      changeTable: [
+        {
+          item: "태스크 정렬 기준",
+          before: "단순 요청 시각(FIFO) 정렬",
+          after: "우선순위(1~99 오름차순) → 동점 시 선요청 우선"
+        },
+        {
+          item: "AMR 매칭 기준",
+          before: "가용 목록 첫 번째 호기 단순 선택",
+          after: "Auto·미작업 가용 AMR 중 맨해튼 거리 최단 호기 선택"
+        },
+        {
+          item: "할당 제한 정책",
+          before: "설정 파일 수정 후 VCS 재기동 필요",
+          after: "최소 SOC · 자재 ID · 입출고지 와일드카드(*, ?) 상시 무중단 반영"
+        }
+      ]
+    }
   },
   {
-    id: "artifact-fr",
-    label: "프리셋 2 · 기능 요구사항(FR) 산출물",
-    summary: "[FR] AMR 태스크 진행 중 알람 발생·조치 후 기존 태스크 자동 재할당 명세",
-    description: `{panel:title=기능 요구사항 개요|borderStyle=solid|borderColor=#bfd9ff|titleBGColor=#e9f2ff|bgColor=#f4f8ff}
-AMR이 반송 태스크를 수행하는 도중 알람이 발생하고 조치(Clear)가 완료되면, 보류된 *기존 진행 태스크*를 해당 AMR에 최우선으로 자동 재할당합니다.
-{panel}
-
-h3. 1. 제약 조건
-* 알람 조치 후 해당 AMR이 *Auto 상태*이며 *호기별 최소 SOC* 기준을 충족할 때만 재할당 수행
-* 알람 조치 이전에 기존 태스크가 이미 취소({{ABORTED}})된 경우 재할당 금지 및 유휴 전환
-* 원복 재할당 시점과 결과 코드를 VCS 이벤트 로그에 영구 기록
-
-----
-
-h3. 2. 동작 시나리오
-||구분||선행 조건||수행 시나리오||후행 조건||
-|기본 동작|AMR 작업 중 알람 발생 후 운영자가 조치 완료|보류 스냅샷에서 기존 태스크를 조회해 해당 AMR에 최우선 재할당하고 {{VCS_STEPCHANGE_RPT}} 전송|AMR이 기존 반송 Step을 정상 재개함|
-|변형 동작|알람 조치 시점에 대기 큐에 다른 긴급 태스크 존재|신규 태스크보다 진행 중이던 *기존 태스크*를 해당 AMR에 우선 배정함|기존 자재 적재·반송 정합성 유지|
-|예외 동작|알람 해제 후 최소 SOC 미달 또는 기존 태스크 {{ABORTED}}|재할당을 수행하지 않고 예외 사유 코드 기록 후 충전/유휴 전환|중복·오할당 0건 보장|`
-  },
-  {
-    id: "artifact-dd",
-    label: "프리셋 3 · 상세 설계(DD) 산출물",
-    summary: "[DD] newAMOS ↔ VCS 반송 지시 및 Step 보고 시퀀스 상세 설계",
-    description: `{panel:title=상세 설계 요약|borderStyle=solid|borderColor=#bfd9ff|titleBGColor=#e9f2ff|bgColor=#f4f8ff}
-{{newAMOS}}와 {{VCS}} 간 Job 지시({{AMOS_ORDER_REQ}} → {{VCS_ORDER_REQ}}) 및 5단계 AMR Step({{ASSIGNED}}, {{MOVE_TO_LOAD}}, {{LOAD}}, {{MOVE_TO_UNLOAD}}, {{UNLOAD}}) 보고 흐름을 정의합니다.
-{panel}
-
-h3. 1. 주요 컴포넌트 역할
-||컴포넌트||책임||연동 인터페이스||
-|{{OrderReceiver}}|Job 수신 및 유효성 검증 후 즉시 수신 응답|{{AMOS_ORDER_REQ}} / {{VCS_ORDER_REQ}}|
-|{{StepReportDispatcher}}|AMR Step 전이 시 실제 Step명 포함 보고|{{VCS_STEPCHANGE_RPT}} / {{AMOS_STEPCHANGE_REP}}|
-|{{DockingCoordinator}}|Stocker 도킹 요청 vs Prober 도킹 완료 분기|{{AMOS_DOCKING_REQ}} / {{VCS_INFORM_RPT}}|
-
-----
-
-h3. 2. TO-BE 메시지 시퀀스
-{code:title=newAMOS ↔ VCS 표준 반송 흐름}
-newAMOS -> VCS     : AMOS_ORDER_REQ (priority: 1~99, source, dest)
-VCS     -> newAMOS : VCS_ORDER_REQ (ACK)
-[AMR 동작]          : 주행 개시 · 도킹 · 작업 수행 (메시지 미표시)
-VCS     -> newAMOS : VCS_STEPCHANGE_RPT (Step: ASSIGNED -> MOVE_TO_LOAD -> LOAD)
-newAMOS -> VCS     : AMOS_STEPCHANGE_REP
-VCS     -> newAMOS : VCS_LOADCOMPLETE_RPT
-newAMOS -> VCS     : VCS_LOADCOMPLETE_REP
-{code}`
+    id: "alarm-recovery",
+    label: "프리셋 2 · 알람 조치 후 태스크 재할당",
+    summary: "[VCS] AMR 태스크 진행 중 알람 발생·조치 후 기존 태스크 자동 재할당",
+    template: {
+      symptom:
+        "AMR이 반송 태스크를 수행하던 중 알람이 발생하면 작업이 중단됨\n알람 조치(Clear) 완료 후에도 기존 진행 태스크가 자동 재할당되지 않아 운영자가 수동 재지시해야 함",
+      improvementReq:
+        "태스크 진행 중 알람이 발생한 AMR과 진행 태스크를 보류 컨텍스트로 추적\n알람 조치(Clear) 이벤트 수신 시 해당 AMR에 기존 진행 태스크를 최우선 자동 재할당",
+      changeScope:
+        "AlarmRecoveryHandler: 알람 발생 시 진행 Job 스냅샷 저장\nTaskDispatcher: 알람 해제 시 신규 대기 태스크보다 원복 태스크 최우선 배정\nVCS_STEPCHANGE_RPT 보고 및 원복 이력 로그 적재",
+      constraintsNote:
+        "알람 조치 후 AMR이 Auto 상태이며 최소 SOC 기준을 충족할 때만 재할당\n조치 이전에 기존 태스크가 취소(ABORTED)된 경우 재할당 금지 및 유휴 전환",
+      beforeState:
+        "알람 해제 후 AMR이 유휴 상태로 전환되고 기존 태스크는 수동 재할당 대기 상태로 방치됨",
+      afterState:
+        "알람 해제 감지 즉시 보류된 기존 태스크를 해당 AMR에 자동 원복 할당하고 Step 보고 재개",
+      changeTable: [
+        {
+          item: "알람 조치 후 처리",
+          before: "운영자가 수동으로 태스크 재지시",
+          after: "진행 중이던 기존 태스크를 해당 AMR에 자동 최우선 재할당"
+        },
+        {
+          item: "취소 태스크 예외",
+          before: "수동 확인 누락 시 오할당 위험",
+          after: "ABORTED 상태 자동 검증 후 재할당 차단 및 유휴 전환"
+        }
+      ]
+    }
   }
 ];
 
@@ -114,8 +107,8 @@ export default function JiraBridgeTestPage() {
   const [projectKey, setProjectKey] = useState("");
   const [issueType, setIssueType] = useState("");
   const [summary, setSummary] = useState(DUMMY_PRESETS[0].summary);
-  const [labels, setLabels] = useState("");
-  const [description, setDescription] = useState(DUMMY_PRESETS[0].description);
+  const [template, setTemplate] = useState<SemesTemplate>(DUMMY_PRESETS[0].template);
+  const [includeTable, setIncludeTable] = useState(true);
   const [popupMode, setPopupMode] = useState(true);
   const [visualFormat, setVisualFormat] = useState(true);
   const [logs, setLogs] = useState<string[]>([]);
@@ -155,7 +148,7 @@ export default function JiraBridgeTestPage() {
         appendLog(msg.text);
       } else if (msg.type === "DONE") {
         const modeInfo = msg.descriptionMode ? ` (${msg.descriptionMode})` : "";
-        appendLog(`완료! 진짜 Jira 만들기 창에 서식 입력 완료${modeInfo}. 확인 후 [만들기]를 누르세요.`);
+        appendLog(`완료! 사내 설명 템플릿 채우기 성공${modeInfo}. 확인 후 [만들기]를 누르세요.`);
       } else if (msg.type === "ISSUE_CREATED" && msg.issueKey) {
         setCreatedIssue({ issueKey: msg.issueKey, issueUrl: msg.issueUrl || "" });
         appendLog(`✓ 진짜 Jira 이슈 생성 완료 & 자동 회수: ${msg.issueKey}`);
@@ -176,8 +169,12 @@ export default function JiraBridgeTestPage() {
 
   function applyPreset(preset: Preset) {
     setSummary(preset.summary);
-    setDescription(preset.description);
-    appendLog(`'${preset.label}' 더미 데이터로 채웠습니다.`);
+    setTemplate(preset.template);
+    appendLog(`'${preset.label}' 사내 템플릿 데이터로 채웠습니다.`);
+  }
+
+  function updateField<K extends keyof SemesTemplate>(key: K, value: SemesTemplate[K]) {
+    setTemplate((prev) => ({ ...prev, [key]: value }));
   }
 
   function handleOpenRealJira() {
@@ -201,11 +198,7 @@ export default function JiraBridgeTestPage() {
       return;
     }
 
-    appendLog(
-      popupMode
-        ? "전용 미니 팝업 창으로 진짜 Jira 만들기 창을 열고 서식에 맞게 채웁니다..."
-        : "일반 Jira 탭에서 만들기 창을 열고 서식에 맞게 채웁니다..."
-    );
+    appendLog("사내 Jira 설명 템플릿(<요구사항 접수/개발/변경점 설계> + 표) 채우기를 시작합니다...");
     window.postMessage(
       {
         source: "REQOPS_APP",
@@ -215,8 +208,10 @@ export default function JiraBridgeTestPage() {
           projectKey: projectKey.trim(),
           issueType: issueType.trim(),
           summary,
-          description,
-          labels: labels.trim(),
+          semesTemplate: {
+            ...template,
+            changeTable: includeTable ? template.changeTable : []
+          },
           popupMode,
           visualFormat
         }
@@ -230,7 +225,7 @@ export default function JiraBridgeTestPage() {
       <header className={styles.topbar}>
         <div className={styles.brandRow}>
           <span className={styles.mark}>RE</span>
-          <span className={styles.title}>진짜 Jira 만들기 창 연동 테스트 (v{EXPECTED_BRIDGE_VERSION})</span>
+          <span className={styles.title}>진짜 Jira 만들기 창 · 사내 설명 템플릿 채우기 테스트 (v{EXPECTED_BRIDGE_VERSION})</span>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <Link className={styles.backLink} href="/login">
@@ -243,7 +238,6 @@ export default function JiraBridgeTestPage() {
       </header>
 
       <main className={styles.main}>
-        {/* Bridge Extension Connection Banner */}
         <section
           className={`${styles.statusCard} ${
             bridgeVersion && !isOutdated ? styles.statusOk : styles.statusWarn
@@ -251,21 +245,21 @@ export default function JiraBridgeTestPage() {
         >
           <div>
             <div className={styles.statusTitle}>
-              {!bridgeVersion && "⚠ 확장프로그램이 아직 로드되지 않았습니다 (10초 설치 필요)"}
+              {!bridgeVersion && "⚠ 확장프로그램이 아직 로드되지 않았습니다"}
               {isOutdated &&
                 `⚠ 확장프로그램 구버전(v${bridgeVersion}) 감지 — v${EXPECTED_BRIDGE_VERSION}로 새로고침해 주세요!`}
               {bridgeVersion &&
                 !isOutdated &&
-                `✓ ReqOps Jira Bridge 확장프로그램 최신 연결됨 (v${bridgeVersion})`}
+                `✓ ReqOps Jira Bridge 최신 연결됨 (v${bridgeVersion})`}
             </div>
             <div className={styles.statusSub}>
               {!bridgeVersion &&
-                "브라우저 개발자 모드에서 저장소의 jira-bridge-extension 폴더를 로드한 뒤 이 페이지를 새로고침하세요."}
+                "chrome://extensions (Edge는 edge://extensions)에서 jira-bridge-extension 폴더를 로드한 뒤 새로고침하세요."}
               {isOutdated &&
-                "chrome://extensions (또는 edge://extensions)에서 ReqOps Jira Bridge 카드의 새로고침(↻) 아이콘을 클릭한 뒤 이 페이지를 새로고침하면 전용 팝업 + 서식 렌더링이 적용됩니다."}
+                "chrome://extensions에서 ReqOps Jira Bridge 카드의 새로고침(↻) 아이콘을 누른 뒤 이 페이지를 새로고침하세요."}
               {bridgeVersion &&
                 !isOutdated &&
-                "전용 미니 팝업 창(배경 숨김 · 만들기 후 자동 닫힘) + 제목/표/글머리 서식 자동 렌더링이 준비되었습니다."}
+                "사내 Jira의 <요구사항 접수> · <요구사항 개발> · <변경점 설계> 템플릿과 변경 전/후 비교 표를 정확히 채워 넣습니다."}
             </div>
           </div>
           <button type="button" className={styles.btnSecondary} onClick={pingBridge}>
@@ -274,10 +268,10 @@ export default function JiraBridgeTestPage() {
         </section>
 
         <div className={styles.grid}>
-          {/* Left: Dummy Prefill Form */}
+          {/* Left: Exact SEMES 3-section, 6-item Template Form */}
           <section className={styles.card}>
             <div className={styles.cardHead}>
-              <h1 className={styles.cardTitle}>진짜 Jira 만들기 창에 채워 넣을 더미 데이터</h1>
+              <h1 className={styles.cardTitle}>사내 Jira 설명 템플릿 항목 입력 (더미)</h1>
             </div>
 
             <div className={styles.presetRow}>
@@ -302,14 +296,14 @@ export default function JiraBridgeTestPage() {
                 className={styles.input}
                 value={jiraBaseUrl}
                 onChange={(e) => setJiraBaseUrl(e.target.value)}
-                placeholder="예: https://jira.semes.com 또는 http://사내지라주소/jira"
+                placeholder="예: https://jira.semes.com"
               />
             </div>
 
             <div className={styles.fieldRow}>
               <div className={styles.field}>
                 <label className={styles.label} htmlFor="jira-project">
-                  프로젝트 키 또는 이름 (선택)
+                  프로젝트 키/이름 (선택)
                 </label>
                 <input
                   id="jira-project"
@@ -328,7 +322,7 @@ export default function JiraBridgeTestPage() {
                   className={styles.input}
                   value={issueType}
                   onChange={(e) => setIssueType(e.target.value)}
-                  placeholder="예: Story, Task, 작업 (비워두면 기본값)"
+                  placeholder="비워두면 기본 유형 유지"
                 />
               </div>
             </div>
@@ -345,37 +339,104 @@ export default function JiraBridgeTestPage() {
               />
             </div>
 
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="jira-desc">
-                이슈 본문 (Description · 아래 서식 옵션 ON 시 제목·표·글머리로 자동 변환)
-              </label>
-              <textarea
-                id="jira-desc"
-                className={styles.textarea}
-                rows={9}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
+            {/* Section 1: <요구사항 접수> */}
+            <div style={{ fontWeight: 800, fontSize: 13, color: "#0052cc", margin: "14px 0 6px" }}>
+              &lt;요구사항 접수&gt;
+            </div>
+            <div className={styles.fieldRow}>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="f-symptom">
+                  1. 현상기록
+                </label>
+                <textarea
+                  id="f-symptom"
+                  className={styles.textarea}
+                  rows={3}
+                  value={template.symptom}
+                  onChange={(e) => updateField("symptom", e.target.value)}
+                />
+              </div>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="f-improve">
+                  2. 개선 요청사항
+                </label>
+                <textarea
+                  id="f-improve"
+                  className={styles.textarea}
+                  rows={3}
+                  value={template.improvementReq}
+                  onChange={(e) => updateField("improvementReq", e.target.value)}
+                />
+              </div>
             </div>
 
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="jira-labels">
-                라벨 / 태그 (선택 · 비워두어도 됨)
-              </label>
-              <input
-                id="jira-labels"
-                className={styles.input}
-                value={labels}
-                onChange={(e) => setLabels(e.target.value)}
-                placeholder="예: reqops, amr-assign (필요 없으면 빈칸 유지)"
-              />
+            {/* Section 2: <요구사항 개발> */}
+            <div style={{ fontWeight: 800, fontSize: 13, color: "#0052cc", margin: "6px 0 6px" }}>
+              &lt;요구사항 개발&gt;
+            </div>
+            <div className={styles.fieldRow}>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="f-scope">
+                  1. 변경 범위 입력
+                </label>
+                <textarea
+                  id="f-scope"
+                  className={styles.textarea}
+                  rows={3}
+                  value={template.changeScope}
+                  onChange={(e) => updateField("changeScope", e.target.value)}
+                />
+              </div>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="f-const">
+                  2. 제약 사항 정의
+                </label>
+                <textarea
+                  id="f-const"
+                  className={styles.textarea}
+                  rows={3}
+                  value={template.constraintsNote}
+                  onChange={(e) => updateField("constraintsNote", e.target.value)}
+                />
+              </div>
+            </div>
+
+            {/* Section 3: <변경점 설계> */}
+            <div style={{ fontWeight: 800, fontSize: 13, color: "#0052cc", margin: "6px 0 6px" }}>
+              &lt;변경점 설계&gt;
+            </div>
+            <div className={styles.fieldRow}>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="f-before">
+                  1. 변경 전
+                </label>
+                <textarea
+                  id="f-before"
+                  className={styles.textarea}
+                  rows={3}
+                  value={template.beforeState}
+                  onChange={(e) => updateField("beforeState", e.target.value)}
+                />
+              </div>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="f-after">
+                  2. 변경 후
+                </label>
+                <textarea
+                  id="f-after"
+                  className={styles.textarea}
+                  rows={3}
+                  value={template.afterState}
+                  onChange={(e) => updateField("afterState", e.target.value)}
+                />
+              </div>
             </div>
 
             <div
               style={{
                 display: "flex",
                 flexDirection: "column",
-                gap: 8,
+                gap: 7,
                 padding: "11px 13px",
                 borderRadius: 10,
                 background: "#f8fafc",
@@ -386,10 +447,18 @@ export default function JiraBridgeTestPage() {
               <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontWeight: 600 }}>
                 <input
                   type="checkbox"
+                  checked={includeTable}
+                  onChange={(e) => setIncludeTable(e.target.checked)}
+                />
+                &lt;변경점 설계&gt; 하단에 변경 전/후 비교 표 함께 채우기 ({template.changeTable.length}행)
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontWeight: 600 }}>
+                <input
+                  type="checkbox"
                   checked={popupMode}
                   onChange={(e) => setPopupMode(e.target.checked)}
                 />
-                이슈 만들기 전용 미니 팝업 창으로 열기 (배경 Jira 숨김 · 만들기 완료 시 자동 닫힘)
+                이슈 만들기 전용 풀폭 팝업 창으로 열기 (만들기 후 자동 닫힘)
               </label>
               <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontWeight: 600 }}>
                 <input
@@ -397,21 +466,21 @@ export default function JiraBridgeTestPage() {
                   checked={visualFormat}
                   onChange={(e) => setVisualFormat(e.target.checked)}
                 />
-                본문 서식 자동 렌더링 (h2./표 문자를 실제 굵은 제목·표·글머리로 변환)
+                비주얼 서식 적용 (굵은 소제목 · 글머리 · 실제 표 렌더링)
               </label>
             </div>
 
             <div className={styles.actions}>
               <span className={styles.hint} style={{ marginTop: 0 }}>
-                자동 저장 X — 팝업에서 확인·수정 후 진짜 [만들기] 클릭
+                자동 저장 X — 사내 템플릿 채운 뒤 사용자가 직접 [만들기] 클릭
               </span>
               <button type="button" className={styles.btnPrimary} onClick={handleOpenRealJira}>
-                Jira 이슈 만들기 팝업 창 열기 ↗
+                Jira 만들기 창 열고 사내 템플릿 채우기 ↗
               </button>
             </div>
           </section>
 
-          {/* Right: Live Result & Install Guide */}
+          {/* Right: Live Log & Reload Guide */}
           <aside style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <section className={styles.card}>
               <div className={styles.cardHead}>
@@ -444,7 +513,7 @@ export default function JiraBridgeTestPage() {
               <ul className={styles.logList}>
                 {logs.length === 0 ? (
                   <li className={styles.logEmpty}>
-                    왼쪽에서 [Jira 이슈 만들기 팝업 창 열기]를 누르면 진행 상황과 감지된 사내 커스텀 필드 목록이 여기에 표시됩니다.
+                    왼쪽 파란 버튼을 누르면 에디터 감지 결과(iframe/textarea/비주얼 탭)와 채우기 결과가 여기에 표시됩니다.
                   </li>
                 ) : (
                   logs.map((line, i) => <li key={i}>{line}</li>)
@@ -453,16 +522,16 @@ export default function JiraBridgeTestPage() {
             </section>
 
             <section className={styles.card}>
-              <h2 className={styles.cardTitle}>v{EXPECTED_BRIDGE_VERSION} 갱신 방법 (이미 설치하신 경우)</h2>
+              <h2 className={styles.cardTitle}>v{EXPECTED_BRIDGE_VERSION} 갱신 방법</h2>
               <ol className={styles.steps}>
                 <li>
-                  브라우저에서 <code>chrome://extensions</code> (Edge는 <code>edge://extensions</code>) 열기
+                  <code>chrome://extensions</code> (Edge는 <code>edge://extensions</code>) 열기
                 </li>
                 <li>
-                  <strong>ReqOps Jira Bridge</strong> 카드 우측 하단의 <strong>새로고침(↻)</strong> 버튼 클릭 → 버전이{" "}
-                  <code>{EXPECTED_BRIDGE_VERSION}</code>으로 바뀐 것 확인
+                  <strong>ReqOps Jira Bridge</strong> 카드의 <strong>새로고침(↻)</strong> 클릭 → 버전{" "}
+                  <code>{EXPECTED_BRIDGE_VERSION}</code> 확인
                 </li>
-                <li>이 테스트 페이지를 새로고침한 뒤 파란 버튼 클릭!</li>
+                <li>이 페이지 새로고침 후 왼쪽 파란 버튼 클릭!</li>
               </ol>
             </section>
           </aside>

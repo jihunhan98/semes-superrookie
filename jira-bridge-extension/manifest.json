@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ReqOps Jira Bridge (Test)",
-  "version": "0.4.0",
-  "description": "ReqOps에서 사내 Jira 만들기 창을 100% 풀폭 팝업으로 열고 MAIN 월드 TinyMCE 서식 API 또는 깔끔한 규격 텍스트로 자동 입력하는 브리지 확장프로그램",
+  "version": "0.5.0",
+  "description": "ReqOps에서 사내 Jira 만들기 창을 100% 풀폭 팝업으로 열고 사내 설명 템플릿(요구사항 접수·개발·변경점 설계) 및 표 서식을 정확히 채워주는 브리지 확장프로그램",
   "permissions": ["tabs", "storage", "scripting"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "background": {
