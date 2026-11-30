@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import styles from "./JiraBridgeTest.module.css";
 
-const EXPECTED_BRIDGE_VERSION = "0.3.0";
+const EXPECTED_BRIDGE_VERSION = "0.4.0";
 
 type Preset = {
   id: string;

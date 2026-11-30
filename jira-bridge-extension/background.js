@@ -1,4 +1,4 @@
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 let lastReqopsTabId = null;
 let activePopupWindowId = null;
 let activePopupTabId = null;
@@ -45,7 +45,7 @@ function waitForTabComplete(tabId, timeoutMs = 20000) {
   });
 }
 
-async function getCenteredPopupBounds(reqopsTabId, width = 960, height = 880) {
+async function getCenteredPopupBounds(reqopsTabId, width = 980, height = 880) {
   try {
     const tab = reqopsTabId ? await chrome.tabs.get(reqopsTabId) : null;
     const win = tab?.windowId ? await chrome.windows.get(tab.windowId) : await chrome.windows.getLastFocused();
@@ -59,13 +59,12 @@ async function getCenteredPopupBounds(reqopsTabId, width = 960, height = 880) {
 }
 
 async function openInDedicatedPopup(rawUrl, reqopsTabId) {
-  // Reuse existing popup window if still open so re-runs don't spawn duplicates.
   if (activePopupWindowId && activePopupTabId) {
     try {
       const existingWin = await chrome.windows.get(activePopupWindowId, { populate: true });
       const existingTab = existingWin?.tabs?.find((t) => t.id === activePopupTabId);
       if (existingTab && existingTab.id) {
-        await chrome.windows.update(activePopupWindowId, { focused: true, width: 960, height: 880 });
+        await chrome.windows.update(activePopupWindowId, { focused: true, width: 980, height: 880 });
         notifyReqops(reqopsTabId, "LOG", { text: "열려 있는 Jira 전용 팝업 창을 재사용합니다." });
         return existingTab.id;
       }
@@ -75,7 +74,7 @@ async function openInDedicatedPopup(rawUrl, reqopsTabId) {
     }
   }
 
-  const bounds = await getCenteredPopupBounds(reqopsTabId, 960, 880);
+  const bounds = await getCenteredPopupBounds(reqopsTabId, 980, 880);
   notifyReqops(reqopsTabId, "LOG", {
     text: `ReqOps 전용 미니 팝업 창(${bounds.width}×${bounds.height})으로 Jira 만들기 창을 엽니다.`
   });
@@ -149,6 +148,160 @@ async function openAndPrefill(payload, reqopsTabId) {
   });
 }
 
+/**
+ * Executed inside Jira's MAIN JS world so we can directly call Jira's native
+ * TinyMCE editor API (window.tinymce) and jQuery (window.AJS.$) to inject real
+ * formatted headings, bordered tables, panels, and lists — or fall back to
+ * clean zero-markup plain text when the Jira field has no rich-text editor.
+ */
+async function injectDescriptionInMainWorld(args) {
+  const { html, wikiText, plainText, preferVisual } = args;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  const root =
+    document.querySelector("#create-issue-dialog") ||
+    document.querySelector('[data-testid="issue-create.ui.modal.modal-body"]') ||
+    document.querySelector(".jira-dialog-open") ||
+    document.querySelector('[role="dialog"]') ||
+    document;
+
+  const findTab = (mode) => {
+    const byAttr =
+      root.querySelector(`#description-wiki-edit li[data-mode="${mode}"] a`) ||
+      root.querySelector(`#description-wiki-edit button[data-mode="${mode}"]`) ||
+      root.querySelector(`.wiki-edit-operation-tabs li[data-mode="${mode}"] a`) ||
+      root.querySelector(`.wiki-edit-operation-tabs button[data-mode="${mode}"]`) ||
+      root.querySelector(`[data-mode="${mode}"] a, button[data-mode="${mode}"]`);
+    if (byAttr) return byAttr;
+    const words = mode === "source" ? ["텍스트", "text"] : ["비주얼", "visual"];
+    return Array.from(root.querySelectorAll("a, button")).find((el) =>
+      words.includes((el.textContent || "").trim().toLowerCase())
+    );
+  };
+
+  const findTinyMceEditor = () => {
+    const tm = window.tinymce || window.tinyMCE;
+    if (!tm) return null;
+    const direct = typeof tm.get === "function" ? tm.get("description") : null;
+    if (direct && !direct.isHidden?.()) return direct;
+    const list = Array.isArray(tm.editors) ? tm.editors : [];
+    const byName = list.find(
+      (ed) =>
+        ed &&
+        (String(ed.id || "").toLowerCase().includes("description") ||
+          ed.targetElm?.id === "description" ||
+          ed.targetElm?.name === "description")
+    );
+    if (byName) return byName;
+    if (tm.activeEditor) return tm.activeEditor;
+    return list[0] || null;
+  };
+
+  const setTextareaValue = (ta, value) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+    if (setter) setter.call(ta, value);
+    else ta.value = value;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.dispatchEvent(new Event("change", { bubbles: true }));
+    if (window.AJS?.$) {
+      try {
+        window.AJS.$(ta).val(value).trigger("input").trigger("change");
+      } catch (_) {}
+    }
+  };
+
+  const hasTinymce = Boolean(window.tinymce || window.tinyMCE);
+  const visualTab = findTab("wysiwyg");
+  const textTab = findTab("source");
+  const textarea =
+    root.querySelector("textarea#description") ||
+    root.querySelector('textarea[name="description"]');
+
+  const diag = `tinymce=${hasTinymce}, visualTab=${Boolean(visualTab)}, textTab=${Boolean(textTab)}, textarea=${Boolean(textarea)}`;
+
+  // 1. Ensure Visual tab is active if Jira has Visual/Text tabs and preferVisual is ON
+  if (preferVisual && visualTab) {
+    try {
+      visualTab.click();
+      if (window.AJS?.$) window.AJS.$(visualTab).trigger("click");
+    } catch (_) {}
+    await sleep(450);
+  }
+
+  // 2. Priority 1: Direct TinyMCE API injection in MAIN world (best for Jira Data Center 8/9/10!)
+  if (preferVisual) {
+    let editor = findTinyMceEditor();
+    if (!editor && (hasTinymce || visualTab)) {
+      for (let i = 0; i < 10 && !editor; i++) {
+        await sleep(150);
+        editor = findTinyMceEditor();
+      }
+    }
+    if (editor && typeof editor.setContent === "function") {
+      try {
+        editor.focus?.();
+        editor.setContent(html, { format: "html" });
+        editor.fire?.("input");
+        editor.fire?.("change");
+        editor.nodeChanged?.();
+        editor.save?.();
+        return { ok: true, mode: "main-tinymce-api", diag };
+      } catch (e) {
+        // continue to fallback
+      }
+    }
+  }
+
+  // 3. Priority 2: TinyMCE iframe or contenteditable Rich Editor (Jira Cloud / CKEditor / ProseMirror)
+  if (preferVisual) {
+    const iframe =
+      root.querySelector("#description-wiki-edit iframe") ||
+      root.querySelector(".tox-edit-area iframe") ||
+      root.querySelector('iframe[id*="mce"]');
+    if (iframe && iframe.contentDocument && iframe.contentDocument.body) {
+      const body = iframe.contentDocument.body;
+      body.focus();
+      body.innerHTML = html;
+      body.dispatchEvent(new Event("input", { bubbles: true }));
+      body.dispatchEvent(new Event("change", { bubbles: true }));
+      return { ok: true, mode: "main-iframe-html", diag };
+    }
+
+    const editable =
+      root.querySelector('[data-testid*="description"] [contenteditable="true"]') ||
+      root.querySelector('.ak-editor-content-area [contenteditable="true"]') ||
+      root.querySelector('[contenteditable="true"]');
+    if (editable) {
+      editable.focus();
+      try {
+        const dt = new DataTransfer();
+        dt.setData("text/html", html);
+        dt.setData("text/plain", plainText);
+        const evt = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+        editable.innerHTML = "";
+        editable.dispatchEvent(evt);
+      } catch (_) {}
+      if (!editable.textContent || !editable.textContent.trim()) {
+        editable.innerHTML = html;
+      }
+      editable.dispatchEvent(new Event("input", { bubbles: true }));
+      return { ok: true, mode: "main-contenteditable-html", diag };
+    }
+  }
+
+  // 4. Priority 3: Plain textarea (NO Visual editor available -> inject clean zero-markup plain text!)
+  // NOTE: If user specifically disabled visualFormat and textTab exists, use raw wikiText;
+  // otherwise use clean plainText so zero ugly "||" or "h3." or "{panel}" symbols appear!
+  if (textarea) {
+    const useWiki = !preferVisual && Boolean(textTab);
+    textarea.focus();
+    setTextareaValue(textarea, useWiki ? wikiText : plainText);
+    return { ok: true, mode: useWiki ? "wiki-raw" : "plain-structured-clean", diag };
+  }
+
+  return { ok: false, mode: "not-found", diag };
+}
+
 chrome.windows.onRemoved.addListener((windowId) => {
   if (windowId === activePopupWindowId) {
     activePopupWindowId = null;
@@ -175,6 +328,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "INJECT_DESCRIPTION_MAIN") {
+    const tabId = sender?.tab?.id;
+    if (!tabId) {
+      sendResponse({ ok: false, mode: "no-tab", diag: "sender tab missing" });
+      return false;
+    }
+    chrome.scripting
+      .executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: injectDescriptionInMainWorld,
+        args: [message.data]
+      })
+      .then((results) => {
+        const res = results?.[0]?.result || { ok: false, mode: "empty-result", diag: "" };
+        sendResponse(res);
+      })
+      .catch((err) => {
+        sendResponse({ ok: false, mode: "main-exec-error", diag: err?.message || String(err) });
+      });
+    return true;
+  }
+
   if (message.type === "JIRA_LOG") {
     notifyReqops(null, "LOG", { text: message.text });
     return false;
@@ -192,7 +368,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "JIRA_ISSUE_CREATED") {
     notifyReqops(null, "ISSUE_CREATED", message.data || {});
-    // Auto-close the dedicated popup window and return focus to ReqOps!
     if (message.data?.autoClosePopup && activePopupWindowId) {
       const winToClose = activePopupWindowId;
       activePopupWindowId = null;

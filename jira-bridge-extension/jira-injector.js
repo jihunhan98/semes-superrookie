@@ -17,26 +17,30 @@
       .replace(/"/g, "&quot;");
   }
 
-  /** Format inline Jira Wiki tokens (*bold*, {{code}}) safely after HTML escaping. */
-  function formatInline(str) {
+  function stripInlineMarkup(str) {
+    return String(str || "")
+      .replace(/\{\{([^}]+)\}\}/g, "$1")
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1$2");
+  }
+
+  function formatInlineHtml(str) {
     let html = escapeHtml(str);
     html = html.replace(
       /\{\{([^}]+)\}\}/g,
-      '<code style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:4px;padding:1px 5px;font-family:Consolas,Menlo,monospace;font-size:12px;color:#0f172a;">$1</code>'
+      '<code style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:4px;padding:1px 5px;font-family:Consolas,Menlo,monospace;font-size:12px;">$1</code>'
     );
     html = html.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1<strong>$2</strong>");
     return html;
   }
 
   /**
-   * Convert structured Jira Wiki markup (panels, headings, ordered/unordered lists,
-   * tables, titled code blocks, dividers, inline bold/code) into crisp, readable HTML
-   * with clean spacing and zero raw markup artifacts.
+   * Convert Jira Wiki spec into rich HTML (headings, bordered tables, panels,
+   * ordered/unordered lists, titled code blocks) for TinyMCE / Visual editors.
    */
   function wikiToHtml(raw) {
     const lines = String(raw || "").replace(/\r\n/g, "\n").split("\n");
     const out = [];
-    let listTag = null; // "ul" | "ol" | null
+    let listTag = null;
     let inCode = false;
     let codeTitle = "";
     let codeBuf = [];
@@ -61,7 +65,7 @@
             row.cells
               .map(
                 (c) =>
-                  `<th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:7px 10px;text-align:left;font-weight:700;color:#0f172a;">${formatInline(
+                  `<th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:7px 10px;text-align:left;font-weight:700;">${formatInlineHtml(
                     c
                   )}</th>`
               )
@@ -72,21 +76,12 @@
         return (
           "<tr>" +
           row.cells
-            .map(
-              (c) =>
-                `<td style="border:1px solid #cbd5e1;padding:7px 10px;vertical-align:top;color:#1e293b;">${formatInline(
-                  c
-                )}</td>`
-            )
+            .map((c) => `<td style="border:1px solid #cbd5e1;padding:7px 10px;vertical-align:top;">${formatInlineHtml(c)}</td>`)
             .join("") +
           "</tr>"
         );
       });
-      out.push(
-        `<table style="border-collapse:collapse;width:100%;margin:8px 0 14px;font-size:13px;"><tbody>${htmlRows.join(
-          ""
-        )}</tbody></table>`
-      );
+      out.push(`<table style="border-collapse:collapse;width:100%;margin:8px 0 14px;"><tbody>${htmlRows.join("")}</tbody></table>`);
       tableRows = [];
     }
 
@@ -94,13 +89,13 @@
       if (!inPanel) return;
       const bodyHtml = panelBuf
         .filter((l) => l.trim().length > 0)
-        .map((l) => `<p style="margin:4px 0;">${formatInline(l.trim())}</p>`)
+        .map((l) => `<p style="margin:4px 0;">${formatInlineHtml(l.trim())}</p>`)
         .join("");
       const titleHtml = panelTitle
-        ? `<div style="font-weight:700;color:#0747a6;margin-bottom:4px;font-size:13px;">${escapeHtml(panelTitle)}</div>`
+        ? `<p style="margin:0 0 4px;"><strong>${escapeHtml(panelTitle)}</strong></p>`
         : "";
       out.push(
-        `<div style="background:#f4f8ff;border:1px solid #bfd9ff;border-left:4px solid #0052cc;border-radius:6px;padding:10px 14px;margin:6px 0 14px;">${titleHtml}${bodyHtml}</div>`
+        `<div class="panel" style="background:#f4f8ff;border:1px solid #bfd9ff;border-left:4px solid #0052cc;border-radius:6px;padding:10px 14px;margin:6px 0 14px;">${titleHtml}${bodyHtml}</div>`
       );
       inPanel = false;
       panelTitle = "";
@@ -111,7 +106,6 @@
       const line = rawLine.trimEnd();
       const trimmed = line.trim();
 
-      // Panel block: {panel:title=...} ... {panel}
       const panelOpen = trimmed.match(/^\{panel(?::([^}]*))?\}$/i);
       if (panelOpen) {
         flushList();
@@ -132,7 +126,6 @@
         continue;
       }
 
-      // Code block: {code} or {code:title=...} ... {code}
       const codeOpen = trimmed.match(/^\{code(?::([^}]*))?\}$/i);
       if (codeOpen) {
         flushList();
@@ -144,15 +137,11 @@
           codeTitle = tMatch ? tMatch[1].trim() : "";
           codeBuf = [];
         } else {
-          const titleBar = codeTitle
-            ? `<div style="font-size:11.5px;font-weight:700;color:#475569;padding:5px 10px;background:#e2e8f0;border-bottom:1px solid #cbd5e1;">${escapeHtml(
-                codeTitle
-              )}</div>`
-            : "";
+          const titleHtml = codeTitle ? `<p style="margin:8px 0 4px;"><strong>${escapeHtml(codeTitle)}</strong></p>` : "";
           out.push(
-            `<div style="border:1px solid #cbd5e1;border-radius:6px;overflow:hidden;margin:8px 0 14px;">${titleBar}<pre style="margin:0;background:#f8fafc;padding:10px 12px;font-family:Consolas,Menlo,monospace;font-size:12px;line-height:1.55;white-space:pre-wrap;"><code>${escapeHtml(
+            `${titleHtml}<pre style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:10px 12px;font-family:Consolas,Menlo,monospace;font-size:12px;"><code>${escapeHtml(
               codeBuf.join("\n")
-            )}</code></pre></div>`
+            )}</code></pre>`
           );
           inCode = false;
           codeTitle = "";
@@ -165,95 +154,246 @@
         continue;
       }
 
-      // Table header: ||col1||col2||
       if (/^\|\|.+\|\|$/.test(trimmed)) {
         flushList();
-        const cells = trimmed
-          .slice(2, -2)
-          .split("||")
-          .map((s) => s.trim());
-        tableRows.push({ header: true, cells });
+        tableRows.push({
+          header: true,
+          cells: trimmed
+            .slice(2, -2)
+            .split("||")
+            .map((s) => s.trim())
+        });
         continue;
       }
 
-      // Table body: |val1|val2|
       if (/^\|.+\|$/.test(trimmed)) {
         flushList();
-        const cells = trimmed
-          .slice(1, -1)
-          .split("|")
-          .map((s) => s.trim());
-        tableRows.push({ header: false, cells });
+        tableRows.push({
+          header: false,
+          cells: trimmed
+            .slice(1, -1)
+            .split("|")
+            .map((s) => s.trim())
+        });
         continue;
       }
 
       flushTable();
 
-      // Horizontal rule: ----
       if (/^-{4,}$/.test(trimmed)) {
         flushList();
-        out.push('<hr style="border:none;border-top:1px solid #dfe1e6;margin:14px 0;" />');
+        out.push("<hr />");
         continue;
       }
 
-      // Heading: h1. ~ h4.
       const hMatch = line.match(/^h([1-4])\.\s+(.+)$/);
       if (hMatch) {
         flushList();
-        const level = Number(hMatch[1]);
-        const size = level === 1 ? "18px" : level === 2 ? "16px" : "14.5px";
-        out.push(
-          `<h${level} style="margin:16px 0 6px;font-size:${size};font-weight:700;color:#0f172a;border-bottom:1px solid #e2e8f0;padding-bottom:4px;">${formatInline(
-            hMatch[2]
-          )}</h${level}>`
-        );
+        const level = hMatch[1];
+        out.push(`<h${level}>${formatInlineHtml(hMatch[2])}</h${level}>`);
         continue;
       }
 
-      // Unordered bullet: * item or - item
-      const ulMatch = line.match(/^[*|-]\s+(.+)$/) || line.match(/^[-*]\s+(.+)$/);
+      const ulMatch = line.match(/^[-*]\s+(.+)$/);
       if (ulMatch && !trimmed.startsWith("|")) {
         if (listTag !== "ul") {
           flushList();
-          out.push('<ul style="margin:6px 0 12px;padding-left:20px;line-height:1.65;">');
+          out.push("<ul>");
           listTag = "ul";
         }
-        out.push(`<li style="margin:3px 0;">${formatInline(ulMatch[1])}</li>`);
+        out.push(`<li>${formatInlineHtml(ulMatch[1])}</li>`);
         continue;
       }
 
-      // Ordered list: # item
       const olMatch = line.match(/^#\s+(.+)$/);
       if (olMatch) {
         if (listTag !== "ol") {
           flushList();
-          out.push('<ol style="margin:6px 0 12px;padding-left:20px;line-height:1.65;">');
+          out.push("<ol>");
           listTag = "ol";
         }
-        out.push(`<li style="margin:3px 0;">${formatInline(olMatch[1])}</li>`);
+        out.push(`<li>${formatInlineHtml(olMatch[1])}</li>`);
         continue;
       }
 
       flushList();
-
-      // Skip bare blank lines (margins already provide clean vertical spacing)
       if (!trimmed) continue;
-
-      out.push(`<p style="margin:6px 0;line-height:1.65;">${formatInline(line)}</p>`);
+      out.push(`<p>${formatInlineHtml(line)}</p>`);
     }
 
     flushPanel();
     flushList();
     flushTable();
-    if (inCode && codeBuf.length) {
-      out.push(`<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`);
-    }
     return out.join("");
   }
 
   /**
-   * Stretch the real Jira #create-issue-dialog AND all AUI internal form controls
-   * to 100% of the popup window width (eliminating AUI's 500px/60% cap & horizontal clipping!).
+   * Convert Jira Wiki spec into ultra-clean, zero-markup structured plain text
+   * (zero "||", zero "h3.", zero "{panel}", zero "{{}}") for plain-text Jira renderers!
+   */
+  function wikiToCleanPlain(raw) {
+    const lines = String(raw || "").replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    let inPanel = false;
+    let panelTitle = "";
+    let panelBuf = [];
+    let inCode = false;
+    let codeTitle = "";
+    let codeBuf = [];
+    let tableHeaders = [];
+    let tableRows = [];
+    let olIndex = 0;
+
+    function flushTable() {
+      if (!tableHeaders.length && !tableRows.length) return;
+      // 2-column Key-Value table -> crisp aligned "· Key : Value" list
+      if (tableHeaders.length === 2 || (tableRows[0] && tableRows[0].length === 2)) {
+        for (const row of tableRows) {
+          out.push(`  · ${stripInlineMarkup(row[0])} : ${stripInlineMarkup(row[1] || "")}`);
+        }
+      } else {
+        // Multi-column table -> clean structured card blocks per row (zero ugly pipe clutter!)
+        tableRows.forEach((row, idx) => {
+          const title = stripInlineMarkup(row[0] || `항목 ${idx + 1}`);
+          out.push(`  [${idx + 1}] ${title}`);
+          for (let c = 1; c < row.length; c++) {
+            const label = stripInlineMarkup(tableHeaders[c] || `항목${c}`);
+            const val = stripInlineMarkup(row[c] || "");
+            out.push(`      - ${label}: ${val}`);
+          }
+        });
+      }
+      out.push("");
+      tableHeaders = [];
+      tableRows = [];
+    }
+
+    function flushPanel() {
+      if (!inPanel) return;
+      out.push("============================================================");
+      if (panelTitle) out.push(`[${panelTitle}]`);
+      for (const l of panelBuf) {
+        if (l.trim()) out.push(stripInlineMarkup(l.trim()));
+      }
+      out.push("============================================================");
+      out.push("");
+      inPanel = false;
+      panelTitle = "";
+      panelBuf = [];
+    }
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+
+      const panelOpen = trimmed.match(/^\{panel(?::([^}]*))?\}$/i);
+      if (panelOpen) {
+        flushTable();
+        olIndex = 0;
+        if (!inPanel) {
+          inPanel = true;
+          const tMatch = (panelOpen[1] || "").match(/title=([^|]+)/i);
+          panelTitle = tMatch ? tMatch[1].trim() : "요약";
+          panelBuf = [];
+        } else {
+          flushPanel();
+        }
+        continue;
+      }
+      if (inPanel) {
+        panelBuf.push(rawLine);
+        continue;
+      }
+
+      const codeOpen = trimmed.match(/^\{code(?::([^}]*))?\}$/i);
+      if (codeOpen) {
+        flushTable();
+        olIndex = 0;
+        if (!inCode) {
+          inCode = true;
+          const tMatch = (codeOpen[1] || "").match(/title=([^|]+)/i);
+          codeTitle = tMatch ? tMatch[1].trim() : "";
+          codeBuf = [];
+        } else {
+          if (codeTitle) out.push(`  [${codeTitle}]`);
+          out.push("  ----------------------------------------------------------");
+          for (const cl of codeBuf) out.push(`  ${cl}`);
+          out.push("  ----------------------------------------------------------");
+          out.push("");
+          inCode = false;
+          codeTitle = "";
+          codeBuf = [];
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(rawLine);
+        continue;
+      }
+
+      if (/^\|\|.+\|\|$/.test(trimmed)) {
+        olIndex = 0;
+        tableHeaders = trimmed
+          .slice(2, -2)
+          .split("||")
+          .map((s) => s.trim());
+        continue;
+      }
+
+      if (/^\|.+\|$/.test(trimmed)) {
+        olIndex = 0;
+        tableRows.push(
+          trimmed
+            .slice(1, -1)
+            .split("|")
+            .map((s) => s.trim())
+        );
+        continue;
+      }
+
+      flushTable();
+
+      if (/^-{4,}$/.test(trimmed)) {
+        olIndex = 0;
+        continue;
+      }
+
+      const hMatch = rawLine.match(/^h([1-4])\.\s+(.+)$/);
+      if (hMatch) {
+        olIndex = 0;
+        if (out.length && out[out.length - 1] !== "") out.push("");
+        out.push(`■ ${stripInlineMarkup(hMatch[2])}`);
+        continue;
+      }
+
+      const ulMatch = rawLine.match(/^[-*]\s+(.+)$/);
+      if (ulMatch && !trimmed.startsWith("|")) {
+        olIndex = 0;
+        out.push(`  • ${stripInlineMarkup(ulMatch[1])}`);
+        continue;
+      }
+
+      const olMatch = rawLine.match(/^#\s+(.+)$/);
+      if (olMatch) {
+        olIndex += 1;
+        out.push(`  ${olIndex}) ${stripInlineMarkup(olMatch[1])}`);
+        continue;
+      }
+
+      olIndex = 0;
+      if (!trimmed) {
+        if (out.length && out[out.length - 1] !== "") out.push("");
+      } else {
+        out.push(stripInlineMarkup(rawLine));
+      }
+    }
+
+    flushPanel();
+    flushTable();
+    return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  /**
+   * Stretch the real Jira #create-issue-dialog AND all AUI form controls to 100% width.
    */
   function applyPopupModalOnlyStyle() {
     const styleId = "reqops-jira-popup-modal-style";
@@ -282,7 +422,6 @@
         background: #ffffff !important;
         opacity: 1 !important;
       }
-      /* Force the Jira dialog itself to fill 100% of the popup viewport with zero horizontal offset */
       #create-issue-dialog,
       .jira-dialog.jira-dialog-open,
       .jira-dialog-open.jira-dialog-core {
@@ -312,8 +451,11 @@
       #create-issue-dialog .qf-container,
       #create-issue-dialog .qf-form,
       #create-issue-dialog .form-body,
+      #create-issue-dialog .form-body > div,
       #create-issue-dialog .content,
-      #create-issue-dialog .buttons-container {
+      #create-issue-dialog .buttons-container,
+      #create-issue-dialog .aui-tabs,
+      #create-issue-dialog .tabs-pane {
         width: 100% !important;
         max-width: 100% !important;
         box-sizing: border-box !important;
@@ -340,7 +482,6 @@
         overflow-x: hidden !important;
         padding: 16px 24px !important;
       }
-      /* Remove AUI's 500px (~60%) width cap on inputs, selects, and Wiki/TinyMCE editor */
       #create-issue-dialog form.aui .field-group,
       #create-issue-dialog form.aui .qf-field {
         width: 100% !important;
@@ -364,7 +505,9 @@
       #create-issue-dialog form.aui .wiki-edit-content,
       #create-issue-dialog form.aui #description-wiki-edit,
       #create-issue-dialog form.aui .jira-wikifield,
+      #create-issue-dialog form.aui .tox,
       #create-issue-dialog form.aui .tox-tinymce,
+      #create-issue-dialog form.aui .mce-panel,
       #create-issue-dialog form.aui .mce-tinymce,
       #create-issue-dialog form.aui .mce-container,
       #create-issue-dialog form.aui .mce-container-body,
@@ -378,20 +521,13 @@
       #create-issue-dialog .jira-dialog-content iframe {
         width: 100% !important;
         max-width: 100% !important;
-        min-height: 320px !important;
+        min-height: 360px !important;
       }
       #create-issue-dialog textarea#description {
-        min-height: 300px !important;
-      }
-      /* Keep Jira Cloud modal also full-width if used */
-      [data-testid="issue-create.ui.modal.modal-wrapper"],
-      [data-testid="issue-create.ui.modal.modal-body"] {
-        width: 100vw !important;
-        max-width: 100vw !important;
+        min-height: 340px !important;
       }
     `;
 
-    // Clear inline JS-computed width / negative margin-left that Jira AUI injects on dialog open/resize
     function pinDialogFullWidth() {
       const dlg = document.querySelector("#create-issue-dialog") || document.querySelector(".jira-dialog-open");
       if (!dlg) return;
@@ -514,69 +650,6 @@
     );
   }
 
-  function findEditorTab(root, mode) {
-    const byAttr =
-      root.querySelector(`#description-wiki-edit li[data-mode="${mode}"] a`) ||
-      root.querySelector(`#description-wiki-edit button[data-mode="${mode}"]`) ||
-      root.querySelector(`.wiki-edit-operation-tabs li[data-mode="${mode}"] a`) ||
-      root.querySelector(`.wiki-edit-operation-tabs button[data-mode="${mode}"]`);
-    if (byAttr) return byAttr;
-
-    const keywords = mode === "source" ? ["텍스트", "text"] : ["비주얼", "visual"];
-    return Array.from(root.querySelectorAll(".wiki-edit a, .wiki-edit button, .aui-nav a, .aui-tabs a")).find(
-      (el) => {
-        const t = (el.textContent || "").trim().toLowerCase();
-        return keywords.includes(t);
-      }
-    );
-  }
-
-  function findRichBody(root) {
-    const iframe =
-      root.querySelector("#description-wiki-edit iframe") ||
-      root.querySelector(".tox-edit-area iframe") ||
-      root.querySelector('iframe[id*="mce"]');
-    if (iframe && iframe.contentDocument && iframe.contentDocument.body) {
-      return { kind: "iframe", el: iframe.contentDocument.body, doc: iframe.contentDocument };
-    }
-    const editable =
-      root.querySelector('[data-testid*="description"] [contenteditable="true"]') ||
-      root.querySelector('.ak-editor-content-area [contenteditable="true"]') ||
-      root.querySelector('[contenteditable="true"]');
-    if (editable && isVisible(editable)) {
-      return { kind: "editable", el: editable, doc: document };
-    }
-    return null;
-  }
-
-  function injectRichHtml(richTarget, html, plainFallback) {
-    const { el } = richTarget;
-    el.focus();
-
-    try {
-      const dt = new DataTransfer();
-      dt.setData("text/html", html);
-      dt.setData("text/plain", plainFallback);
-      const pasteEvent = new ClipboardEvent("paste", {
-        clipboardData: dt,
-        bubbles: true,
-        cancelable: true
-      });
-      el.innerHTML = "";
-      const handled = !el.dispatchEvent(pasteEvent);
-      if (handled && el.textContent && el.textContent.trim().length > 0) {
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        return true;
-      }
-    } catch (_) {}
-
-    el.innerHTML = html;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    el.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
-    return true;
-  }
-
   async function trySelectAuiOption(selectSelector, fieldSelector, targetText) {
     if (!targetText || !targetText.trim()) return false;
     const query = targetText.trim().toLowerCase();
@@ -609,77 +682,24 @@
     return true;
   }
 
-  async function fillDescriptionFormatted(wikiText, preferVisual = true) {
-    if (!wikiText) return { ok: false, mode: "none" };
-    const root = findDialogRoot();
+  function injectDescriptionViaMainWorld(wikiText, preferVisual) {
     const html = wikiToHtml(wikiText);
-
-    const textTab = findEditorTab(root, "source");
-    const visualTab = findEditorTab(root, "wysiwyg");
-
-    // Path A: Jira Data Center with Text + Visual tabs
-    if (textTab && visualTab) {
-      textTab.click();
-      await sleep(220);
-
-      const textarea =
-        root.querySelector("textarea#description") ||
-        root.querySelector('textarea[name="description"]');
-
-      if (textarea) {
-        textarea.focus();
-        setNativeValue(textarea, wikiText);
-      }
-
-      if (preferVisual) {
-        visualTab.click();
-        await sleep(550);
-
-        const rich = findRichBody(root);
-        if (rich) {
-          const renderedText = (rich.el.textContent || "").trim();
-          if (
-            renderedText.includes("h2.") ||
-            renderedText.includes("h3.") ||
-            renderedText.includes("{panel") ||
-            renderedText.includes("||")
-          ) {
-            injectRichHtml(rich, html, wikiText);
-            return { ok: true, mode: "visual-html-injected" };
+    const plainText = wikiToCleanPlain(wikiText);
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        {
+          type: "INJECT_DESCRIPTION_MAIN",
+          data: { html, wikiText, plainText, preferVisual }
+        },
+        (res) => {
+          if (chrome.runtime.lastError || !res) {
+            resolve({ ok: false, mode: "bridge-error", diag: chrome.runtime.lastError?.message || "" });
+            return;
           }
-          return { ok: true, mode: "visual-wiki-rendered" };
+          resolve(res);
         }
-      }
-      return { ok: Boolean(textarea), mode: "wiki-text" };
-    }
-
-    // Path B: Pure Rich Text / TinyMCE / ProseMirror editor
-    const rich = findRichBody(root);
-    if (rich) {
-      injectRichHtml(rich, html, wikiText);
-      return { ok: true, mode: "rich-html" };
-    }
-
-    // Path C: Plain textarea fallback (clean readable structure without Wiki tokens)
-    const textarea =
-      root.querySelector("textarea#description") ||
-      root.querySelector('textarea[name="description"]');
-    if (textarea) {
-      const cleanPlain = wikiText
-        .replace(/^\{panel:title=([^|}]+)[^}]*\}$/gim, "▶ [$1]")
-        .replace(/^\{panel\}$/gim, "")
-        .replace(/^h[1-4]\.\s+/gm, "\n■ ")
-        .replace(/^\*\s+/gm, "  • ")
-        .replace(/^#\s+/gm, "  - ")
-        .replace(/\{code(?::[^}]*)?\}/gi, "────────────────────")
-        .replace(/\{\{([^}]+)\}\}/g, "$1")
-        .replace(/\*([^*\n]+)\*/g, "$1");
-      textarea.focus();
-      setNativeValue(textarea, cleanPlain.trim());
-      return { ok: true, mode: "plain-clean" };
-    }
-
-    return { ok: false, mode: "not-found" };
+      );
+    });
   }
 
   async function fillLabels(rawLabels) {
@@ -771,7 +791,6 @@
       return;
     }
 
-    // 1. Detect login / SSO screen
     const isLoginScreen =
       Boolean(document.querySelector('input[name="os_password"], form#login-form, #login-form-password')) ||
       /\/login\.jsp/i.test(location.pathname);
@@ -781,7 +800,6 @@
       return;
     }
 
-    // 2. Open the REAL Jira Create Issue modal
     let summaryEl = findSummaryInput();
     if (!summaryEl || !isVisible(summaryEl)) {
       const createBtn =
@@ -814,13 +832,11 @@
       return;
     }
 
-    // 3. Apply 100% full-width popup modal layout (eliminating AUI 500px / 60% width cap!)
     if (payload.popupMode !== false) {
       applyPopupModalOnlyStyle();
-      log("전용 팝업 100% 풀폭 레이아웃 적용 완료 (가로 잘림 방지)");
+      log("전용 팝업 100% 풀폭 레이아웃 적용 완료");
     }
 
-    // 4. Optional Project & Issue Type selection
     await trySelectAuiOption("#project", "#project-field", payload.projectKey);
     await trySelectAuiOption("#issuetype", "#issuetype-field", payload.issueType);
 
@@ -829,22 +845,20 @@
       return el && isVisible(el) ? el : null;
     }, 6000);
 
-    // 5. Fill Summary
     if (summaryEl && payload.summary) {
       summaryEl.focus();
       setNativeValue(summaryEl, payload.summary);
       log("이슈 제목(Summary) 입력 완료");
     }
 
-    // 6. Fill Formatted Description
-    const descRes = await fillDescriptionFormatted(payload.description || "", payload.visualFormat !== false);
+    // Inject Description via MAIN world (TinyMCE API -> Rich HTML -> Zero-markup Clean Plain Text!)
+    const descRes = await injectDescriptionViaMainWorld(payload.description || "", payload.visualFormat !== false);
     log(
       descRes.ok
-        ? `이슈 본문(Description) 규격 서식 입력 완료 (방식: ${descRes.mode})`
-        : "본문 입력칸을 찾지 못해 제목만 채웠습니다."
+        ? `본문 서식 입력 완료 (방식: ${descRes.mode} | ${descRes.diag || ""})`
+        : `본문 입력 실패 (${descRes.mode} | ${descRes.diag || ""})`
     );
 
-    // 7. Fill Labels (optional)
     if (payload.labels && payload.labels.trim()) {
       try {
         await fillLabels(payload.labels);
@@ -852,16 +866,14 @@
       } catch (_) {}
     }
 
-    // 8. Report custom fields detected
     const customFields = detectCustomFields(findDialogRoot());
     if (customFields.length) {
       log(`감지된 사내 커스텀 필드: ${customFields.join(", ")}`);
     }
 
-    // 9. Watch for user clicking Jira's real [Create] button
     watchCreatedIssueKey(payload.jiraBaseUrl || location.origin, payload.popupMode !== false);
 
-    showJiraBanner("ReqOps 규격 서식 입력 완료 — 확인 후 오른쪽 [만들기]를 누르면 자동 닫힙니다.", "info");
+    showJiraBanner("ReqOps 서식 입력 완료 — 확인 후 오른쪽 [만들기]를 누르면 자동 닫힙니다.", "info");
 
     chrome.runtime
       .sendMessage({
