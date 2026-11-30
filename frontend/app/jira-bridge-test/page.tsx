@@ -4,12 +4,12 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import styles from "./JiraBridgeTest.module.css";
 
+const EXPECTED_BRIDGE_VERSION = "0.2.0";
+
 type Preset = {
   id: string;
   label: string;
-  issueType: string;
   summary: string;
-  labels: string;
   description: string;
 };
 
@@ -17,9 +17,7 @@ const DUMMY_PRESETS: Preset[] = [
   {
     id: "dev-issue",
     label: "프리셋 1 · 개발 이슈 더미",
-    issueType: "",
     summary: "[ReqOps 테스트] 우선순위(1~99)·맨해튼 거리 기반 AMR 태스크 할당 엔진",
-    labels: "reqops-test, amr-assign",
     description: `h2. 1. 현상 (AS-IS)
 신규 반송 요청이 집중될 때 단순 FIFO 배정으로 인해 긴급 태스크가 지연되고 원거리 AMR이 불필요하게 이동함.
 
@@ -33,10 +31,8 @@ h2. 3. 완료 기준 (AC)
   },
   {
     id: "artifact-fr",
-    label: "프리셋 2 · 기능 요구사항(FR) 산출물 더미",
-    issueType: "",
+    label: "프리셋 2 · 기능 요구사항(FR) 표 포함 더미",
     summary: "[FR][ReqOps 테스트] AMR 알람 발생·조치 후 기존 태스크 자동 재할당 명세",
-    labels: "reqops-test, reqops-fr",
     description: `h2. 요구사항 개요
 AMR이 반송 태스크 진행 중 알람이 발생하고 조치(Clear) 완료되면, 진행 중이던 기존 태스크를 해당 AMR에 자동 재할당한다.
 
@@ -47,10 +43,8 @@ h2. 동작 시나리오
   },
   {
     id: "artifact-dd",
-    label: "프리셋 3 · 상세 설계(DD) 산출물 더미",
-    issueType: "",
+    label: "프리셋 3 · 상세 설계(DD) 코드박스 포함 더미",
     summary: "[DD][ReqOps 테스트] newAMOS ↔ VCS 반송 제어 시퀀스 상세 설계",
-    labels: "reqops-test, reqops-dd",
     description: `h2. 상세 설계 개요
 newAMOS가 AMOS_ORDER_REQ로 Job을 지시하고 VCS가 VCS_ORDER_REQ로 응답한 뒤, AMR Step 변경마다 VCS_STEPCHANGE_RPT → AMOS_STEPCHANGE_REP 흐름을 처리한다.
 
@@ -73,11 +67,15 @@ export default function JiraBridgeTestPage() {
   const [projectKey, setProjectKey] = useState("");
   const [issueType, setIssueType] = useState("");
   const [summary, setSummary] = useState(DUMMY_PRESETS[0].summary);
-  const [labels, setLabels] = useState(DUMMY_PRESETS[0].labels);
+  const [labels, setLabels] = useState("");
   const [description, setDescription] = useState(DUMMY_PRESETS[0].description);
+  const [popupMode, setPopupMode] = useState(true);
+  const [visualFormat, setVisualFormat] = useState(true);
   const [logs, setLogs] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [createdIssue, setCreatedIssue] = useState<{ issueKey: string; issueUrl: string } | null>(null);
+
+  const isOutdated = bridgeVersion !== null && bridgeVersion !== EXPECTED_BRIDGE_VERSION;
 
   function appendLog(text: string) {
     const time = new Date().toLocaleTimeString("ko-KR", { hour12: false });
@@ -109,10 +107,11 @@ export default function JiraBridgeTestPage() {
       } else if (msg.type === "LOG" && msg.text) {
         appendLog(msg.text);
       } else if (msg.type === "DONE") {
-        appendLog("완료! 진짜 Jira 만들기 창에 값이 채워졌습니다. Jira에서 확인 후 [만들기]를 눌러보세요.");
+        const modeInfo = msg.descriptionMode ? ` (${msg.descriptionMode})` : "";
+        appendLog(`완료! 진짜 Jira 만들기 창에 서식 입력 완료${modeInfo}. 확인 후 [만들기]를 누르세요.`);
       } else if (msg.type === "ISSUE_CREATED" && msg.issueKey) {
         setCreatedIssue({ issueKey: msg.issueKey, issueUrl: msg.issueUrl || "" });
-        appendLog(`진짜 Jira 이슈 생성 확인됨: ${msg.issueKey}`);
+        appendLog(`✓ 진짜 Jira 이슈 생성 완료 & 자동 회수: ${msg.issueKey}`);
       } else if (msg.type === "ERROR" && msg.message) {
         setError(msg.message);
         appendLog(`오류: ${msg.message}`);
@@ -130,9 +129,7 @@ export default function JiraBridgeTestPage() {
 
   function applyPreset(preset: Preset) {
     setSummary(preset.summary);
-    setLabels(preset.labels);
     setDescription(preset.description);
-    if (preset.issueType) setIssueType(preset.issueType);
     appendLog(`'${preset.label}' 더미 데이터로 채웠습니다.`);
   }
 
@@ -152,12 +149,16 @@ export default function JiraBridgeTestPage() {
 
     if (!bridgeVersion) {
       setError(
-        "ReqOps Jira Bridge 확장프로그램이 감지되지 않았습니다. 오른쪽 안내대로 chrome://extensions (또는 edge://extensions)에서 jira-bridge-extension 폴더를 로드한 뒤 새로고침해 주세요."
+        "ReqOps Jira Bridge 확장프로그램이 감지되지 않았습니다. chrome://extensions (또는 edge://extensions)에서 jira-bridge-extension 폴더를 로드한 뒤 새로고침해 주세요."
       );
       return;
     }
 
-    appendLog("확장프로그램에 진짜 Jira 만들기 창 오픈 + 값 채우기 요청을 보냅니다...");
+    appendLog(
+      popupMode
+        ? "전용 미니 팝업 창으로 진짜 Jira 만들기 창을 열고 서식에 맞게 채웁니다..."
+        : "일반 Jira 탭에서 만들기 창을 열고 서식에 맞게 채웁니다..."
+    );
     window.postMessage(
       {
         source: "REQOPS_APP",
@@ -168,7 +169,9 @@ export default function JiraBridgeTestPage() {
           issueType: issueType.trim(),
           summary,
           description,
-          labels
+          labels: labels.trim(),
+          popupMode,
+          visualFormat
         }
       },
       "*"
@@ -180,7 +183,7 @@ export default function JiraBridgeTestPage() {
       <header className={styles.topbar}>
         <div className={styles.brandRow}>
           <span className={styles.mark}>RE</span>
-          <span className={styles.title}>진짜 Jira 만들기 창 연동 테스트 (더미 PoC)</span>
+          <span className={styles.title}>진짜 Jira 만들기 창 연동 테스트 (v{EXPECTED_BRIDGE_VERSION})</span>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <Link className={styles.backLink} href="/login">
@@ -195,18 +198,27 @@ export default function JiraBridgeTestPage() {
       <main className={styles.main}>
         {/* Bridge Extension Connection Banner */}
         <section
-          className={`${styles.statusCard} ${bridgeVersion ? styles.statusOk : styles.statusWarn}`}
+          className={`${styles.statusCard} ${
+            bridgeVersion && !isOutdated ? styles.statusOk : styles.statusWarn
+          }`}
         >
           <div>
             <div className={styles.statusTitle}>
-              {bridgeVersion
-                ? `✓ ReqOps Jira Bridge 확장프로그램 연결됨 (v${bridgeVersion})`
-                : "⚠ 확장프로그램이 아직 로드되지 않았습니다 (10초 설치 필요)"}
+              {!bridgeVersion && "⚠ 확장프로그램이 아직 로드되지 않았습니다 (10초 설치 필요)"}
+              {isOutdated &&
+                `⚠ 확장프로그램 구버전(v${bridgeVersion}) 감지 — v${EXPECTED_BRIDGE_VERSION}로 새로고침해 주세요!`}
+              {bridgeVersion &&
+                !isOutdated &&
+                `✓ ReqOps Jira Bridge 확장프로그램 최신 연결됨 (v${bridgeVersion})`}
             </div>
             <div className={styles.statusSub}>
-              {bridgeVersion
-                ? "Jira PAT 인증 토큰 없이도 로그인된 사내 Jira 탭의 진짜 [만들기] 창에 값을 채워둘 수 있습니다."
-                : "브라우저 개발자 모드에서 저장소의 jira-bridge-extension 폴더를 1번만 로드한 뒤 이 페이지를 새로고침하세요."}
+              {!bridgeVersion &&
+                "브라우저 개발자 모드에서 저장소의 jira-bridge-extension 폴더를 로드한 뒤 이 페이지를 새로고침하세요."}
+              {isOutdated &&
+                "chrome://extensions (또는 edge://extensions)에서 ReqOps Jira Bridge 카드의 새로고침(↻) 아이콘을 클릭한 뒤 이 페이지를 새로고침하면 전용 팝업 + 서식 렌더링이 적용됩니다."}
+              {bridgeVersion &&
+                !isOutdated &&
+                "전용 미니 팝업 창(배경 숨김 · 만들기 후 자동 닫힘) + 제목/표/글머리 서식 자동 렌더링이 준비되었습니다."}
             </div>
           </div>
           <button type="button" className={styles.btnSecondary} onClick={pingBridge}>
@@ -245,9 +257,6 @@ export default function JiraBridgeTestPage() {
                 onChange={(e) => setJiraBaseUrl(e.target.value)}
                 placeholder="예: https://jira.semes.com 또는 http://사내지라주소/jira"
               />
-              <div className={styles.hint}>
-                이미 같은 브라우저에 사내 Jira가 로그인되어 열려 있으면 그 탭을 그대로 재사용합니다.
-              </div>
             </div>
 
             <div className={styles.fieldRow}>
@@ -290,20 +299,8 @@ export default function JiraBridgeTestPage() {
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label} htmlFor="jira-labels">
-                라벨 (Labels · 쉼표 구분, 선택)
-              </label>
-              <input
-                id="jira-labels"
-                className={styles.input}
-                value={labels}
-                onChange={(e) => setLabels(e.target.value)}
-              />
-            </div>
-
-            <div className={styles.field}>
               <label className={styles.label} htmlFor="jira-desc">
-                이슈 본문 (Description)
+                이슈 본문 (Description · 아래 서식 옵션 ON 시 제목·표·글머리로 자동 변환)
               </label>
               <textarea
                 id="jira-desc"
@@ -314,12 +311,55 @@ export default function JiraBridgeTestPage() {
               />
             </div>
 
+            <div className={styles.field}>
+              <label className={styles.label} htmlFor="jira-labels">
+                라벨 / 태그 (선택 · 비워두어도 됨)
+              </label>
+              <input
+                id="jira-labels"
+                className={styles.input}
+                value={labels}
+                onChange={(e) => setLabels(e.target.value)}
+                placeholder="예: reqops, amr-assign (필요 없으면 빈칸 유지)"
+              />
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+                padding: "11px 13px",
+                borderRadius: 10,
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+                fontSize: 12.8
+              }}
+            >
+              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={popupMode}
+                  onChange={(e) => setPopupMode(e.target.checked)}
+                />
+                이슈 만들기 전용 미니 팝업 창으로 열기 (배경 Jira 숨김 · 만들기 완료 시 자동 닫힘)
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={visualFormat}
+                  onChange={(e) => setVisualFormat(e.target.checked)}
+                />
+                본문 서식 자동 렌더링 (h2./표 문자를 실제 굵은 제목·표·글머리로 변환)
+              </label>
+            </div>
+
             <div className={styles.actions}>
               <span className={styles.hint} style={{ marginTop: 0 }}>
-                자동 저장하지 않습니다 — Jira 창에 채워만 두고 사용자가 직접 [만들기] 클릭
+                자동 저장 X — 팝업에서 확인·수정 후 진짜 [만들기] 클릭
               </span>
               <button type="button" className={styles.btnPrimary} onClick={handleOpenRealJira}>
-                진짜 Jira 만들기 창 열고 값 채우기 ↗
+                Jira 이슈 만들기 팝업 창 열기 ↗
               </button>
             </div>
           </section>
@@ -357,7 +397,7 @@ export default function JiraBridgeTestPage() {
               <ul className={styles.logList}>
                 {logs.length === 0 ? (
                   <li className={styles.logEmpty}>
-                    왼쪽에서 사내 Jira 주소를 입력하고 [진짜 Jira 만들기 창 열고 값 채우기]를 누르면 진행 상황이 여기에 표시됩니다.
+                    왼쪽에서 [Jira 이슈 만들기 팝업 창 열기]를 누르면 진행 상황과 감지된 사내 커스텀 필드 목록이 여기에 표시됩니다.
                   </li>
                 ) : (
                   logs.map((line, i) => <li key={i}>{line}</li>)
@@ -366,20 +406,16 @@ export default function JiraBridgeTestPage() {
             </section>
 
             <section className={styles.card}>
-              <h2 className={styles.cardTitle}>확장프로그램 10초 설치 방법</h2>
+              <h2 className={styles.cardTitle}>v{EXPECTED_BRIDGE_VERSION} 갱신 방법 (이미 설치하신 경우)</h2>
               <ol className={styles.steps}>
                 <li>
-                  브라우저 주소창에 <code>chrome://extensions</code> (Edge는 <code>edge://extensions</code>) 열기
+                  브라우저에서 <code>chrome://extensions</code> (Edge는 <code>edge://extensions</code>) 열기
                 </li>
                 <li>
-                  우측 상단 <strong>개발자 모드</strong> 토글 켜기
+                  <strong>ReqOps Jira Bridge</strong> 카드 우측 하단의 <strong>새로고침(↻)</strong> 버튼 클릭 → 버전이{" "}
+                  <code>{EXPECTED_BRIDGE_VERSION}</code>으로 바뀐 것 확인
                 </li>
-                <li>
-                  <strong>압축 해제된 확장 프로그램 로드</strong> 클릭 → 이 프로젝트의{" "}
-                  <code>jira-bridge-extension</code> 폴더 선택
-                </li>
-                <li>이 테스트 페이지를 새로고침하면 상단이 초록색 <strong>연결됨</strong>으로 바뀝니다.</li>
-                <li>사내 Jira에 로그인된 상태에서 왼쪽 파란 버튼 클릭!</li>
+                <li>이 테스트 페이지를 새로고침한 뒤 파란 버튼 클릭!</li>
               </ol>
             </section>
           </aside>

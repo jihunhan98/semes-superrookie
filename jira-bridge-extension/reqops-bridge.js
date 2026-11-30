@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "0.1.0";
+  const VERSION = "0.2.0";
   const SOURCE_BRIDGE = "REQOPS_JIRA_BRIDGE";
   const SOURCE_APP = "REQOPS_APP";
 
@@ -22,7 +22,7 @@
           postToPage("ERROR", { message: chrome.runtime.lastError.message });
           return;
         }
-        postToPage("READY", { workerOk: Boolean(res?.ok) });
+        postToPage("READY", { workerOk: Boolean(res?.ok), version: res?.version || VERSION });
       });
       return;
     }
