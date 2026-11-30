@@ -111,6 +111,30 @@ export default function LoginPage() {
           <span>처음 사용하시나요?</span>
           <Link href="/signup">새 계정 만들기</Link>
         </div>
+
+        <div style={{ marginTop: 14, textAlign: "center" }}>
+          <Link
+            href="/jira-bridge-test"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              width: "100%",
+              padding: "10px 14px",
+              borderRadius: 10,
+              border: "1px solid #bfd9ff",
+              background: "#e9f2ff",
+              color: "#0052cc",
+              fontSize: 13.5,
+              fontWeight: 700,
+              textDecoration: "none"
+            }}
+          >
+            Jira 진짜 만들기 창 연동 테스트 (더미) →
+          </Link>
+        </div>
+
         <p className="auth-audit-note">
           로그인 정보는 확정·수정 이력의 작성자 식별에 사용됩니다.
         </p>

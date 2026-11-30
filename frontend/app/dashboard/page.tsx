@@ -37,6 +37,7 @@ export default function DashboardPage() {
           <div className="dashboard-actions">
             <Link className="btn prim" href="/projects/new">＋ 새 프로젝트</Link>
             <Link className="btn" href="/projects/open">참여 코드로 열기</Link>
+            <Link className="btn" href="/jira-bridge-test">Jira 만들기 창 테스트</Link>
           </div>
         </section>
 

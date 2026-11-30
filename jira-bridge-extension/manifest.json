@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "ReqOps Jira Bridge (Test)",
+  "version": "0.1.0",
+  "description": "ReqOps에서 사내 Jira의 진짜 이슈 만들기 창을 열고 제목·본문·라벨을 자동으로 채워주는 초경량 브리지 확장프로그램",
+  "permissions": ["tabs", "storage", "scripting"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost:3000/*",
+        "http://127.0.0.1:3000/*"
+      ],
+      "js": ["reqops-bridge.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
