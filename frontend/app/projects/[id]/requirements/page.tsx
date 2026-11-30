@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import Header from "../../../components/Header";
 import ProjectSidebar from "../../../components/ProjectSidebar";
+import ImpactComparisonDialog from "../../../components/ImpactComparisonDialog";
 import {
   getProject,
   listAssignees,
@@ -13,18 +14,30 @@ import {
   type ProjectDetail,
   type RequirementSummary,
 } from "../../../lib/api";
+import { useImpactEvents } from "../../../lib/hooks/useImpactEvents";
+import type { ImpactEvent } from "../../../lib/api/monitoring";
 import { getCurrentUser } from "../../../lib/session";
-import { displayStep, STEP_COLORS, STEP_LABELS } from "../../../lib/workflowDisplay";
+import { displayStep, STEP_LABELS } from "../../../lib/workflowDisplay";
 
-type StateFilter = "ALL" | "OPEN" | "COMPLETED";
+type StateFilter = "ALL" | "OPEN" | "COMPLETED" | "CONFLICT";
 
 function isCompleted(row: RequirementSummary) {
   return displayStep(row.state) === 3;
 }
 
-function workflowStage(row: RequirementSummary) {
-  const number = displayStep(row.state);
-  return { number, label: STEP_LABELS[number - 1] };
+function stageProgress(row: RequirementSummary): { step: number; label: string; complete: boolean } {
+  if (row.workflow?.step) {
+    const complete = row.workflow.bundleState === "CONFIRMED" || (row.workflow.step === 4 && row.workflow.label.includes("확정"));
+    return { step: row.workflow.step, label: `${row.workflow.step} · ${row.workflow.label}`, complete };
+  }
+  const s = displayStep(row.state);
+  if (s === 3) return { step: 3, label: "3 · 도출 준비", complete: false };
+  return { step: s, label: `${s} · ${STEP_LABELS[s - 1]}`, complete: false };
+}
+
+function friendlyStateLabel(row: RequirementSummary) {
+  if (row.state === "PENDING_CONSENSUS") return "합의 기록됨 · 확정 대기";
+  return row.stateLabel;
 }
 
 export default function RequirementListPage() {
@@ -37,8 +50,9 @@ export default function RequirementListPage() {
   const [assignees, setAssignees] = useState<AssigneeCandidate[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [selectedImpact, setSelectedImpact] = useState<ImpactEvent | null>(null);
+  const { events, markRead } = useImpactEvents(projectId);
 
-  // 담당자 필터 — 아무도 선택하지 않으면 전체를 보여준다(OR 조건).
   const [picked, setPicked] = useState<number[]>([]);
   const [stateFilter, setStateFilter] = useState<StateFilter>("ALL");
   const [query, setQuery] = useState("");
@@ -68,13 +82,15 @@ export default function RequirementListPage() {
     setPicked((prev) => (prev.includes(userId) ? prev.filter((v) => v !== userId) : [...prev, userId]));
   }
 
+  const impactReqIds = useMemo(() => new Set(events.map((e) => e.requirementId)), [events]);
+
   const visible = useMemo(() => {
     if (!rows) return [];
     return rows.filter((r) => {
-      // 아무도 선택 안 했으면 전체 통과, 선택했으면 그중 하나라도 맞으면 통과(OR).
       if (picked.length > 0 && (r.assigneeId === null || !picked.includes(r.assigneeId))) return false;
       if (stateFilter === "COMPLETED" && !isCompleted(r)) return false;
       if (stateFilter === "OPEN" && isCompleted(r)) return false;
+      if (stateFilter === "CONFLICT" && !impactReqIds.has(r.id)) return false;
       if (query.trim()) {
         const q = query.trim().toLowerCase();
         const hay = `${r.reqKey} ${r.content} ${r.assigneeName ?? ""}`.toLowerCase();
@@ -82,12 +98,13 @@ export default function RequirementListPage() {
       }
       return true;
     });
-  }, [rows, picked, stateFilter, query]);
+  }, [rows, picked, stateFilter, query, impactReqIds]);
 
   const counts = useMemo(() => {
     const all = rows?.length ?? 0;
     const confirmed = rows?.filter(isCompleted).length ?? 0;
-    return { all, confirmed, open: all - confirmed };
+    const deliverablesDone = rows?.filter((r) => stageProgress(r).complete).length ?? 0;
+    return { all, confirmed, open: all - confirmed, deliverablesDone };
   }, [rows]);
 
   if (error) {
@@ -112,6 +129,8 @@ export default function RequirementListPage() {
     );
   }
 
+  const topImpact = events[0] ?? null;
+
   return (
     <div className="appshell">
       <Header projectName={project.name} onToggleSidebar={() => setSidebarOpen((v) => !v)} />
@@ -122,48 +141,65 @@ export default function RequirementListPage() {
         <main className="main requirements-main">
           <section className="requirements-hero">
             <div>
-              <span className="section-kicker">REQUIREMENT PIPELINE</span>
-              <h1>요구사항</h1>
-              <p>등록 원문, AI 검출, 고객 합의와 확정 버전을 한 목록에서 추적합니다.</p>
+              <span className="section-kicker">REQUIREMENTS WORKSPACE</span>
+              <h1>요구사항 워크스페이스</h1>
+              <p>AI 품질 검토, 요구사항 간 충돌 감지, 고객 합의 및 산출물 확정 진행률을 한눈에 관리합니다.</p>
             </div>
             <Link className="btn prim" href={`/projects/${project.id}/requirements/new`}>
-              ＋ 새 요구사항
+              ＋ 요구사항 등록
             </Link>
           </section>
 
           <section className="requirement-metrics" aria-label="요구사항 현황">
-            <div><span>전체</span><b>{counts.all}</b></div>
-            <div><span>진행 중</span><b>{counts.open}</b></div>
-            <div><span>완료</span><b>{counts.confirmed}</b></div>
-            <div><span>AI 확인 항목</span><b>{rows.reduce((sum, row) => sum + row.findingCount, 0)}</b></div>
+            <div>
+              <span>전체 요구사항</span>
+              <b>{counts.all}</b>
+            </div>
+            <div>
+              <span>검토 · 합의 진행</span>
+              <b>{counts.open}</b>
+            </div>
+            <div className={events.length > 0 ? "danger" : ""}>
+              <span>미확인 충돌 알림</span>
+              <b>{events.length}</b>
+            </div>
+            <div className="success">
+              <span>산출물 최종 확정</span>
+              <b>{counts.deliverablesDone}</b>
+            </div>
           </section>
 
-          <section className="rq-legend" aria-label="요구사항 처리 단계">
-            <ul className="rq-legend-list">
-              {STEP_LABELS.map((label, index) => (
-                <li key={label}>
-                  <span className="rq-legend-dot" style={{ backgroundColor: STEP_COLORS[index] }} aria-hidden="true" />
-                  <span className="rq-legend-step">{index + 1}단계</span>
-                  <span>{label}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
+          {topImpact && (
+            <section className="live-conflict-banner" role="status" aria-label="충돌 알림 배너">
+              <div className="live-conflict-left">
+                <span className="live-conflict-icon" aria-hidden="true">!</span>
+                <div className="live-conflict-text">
+                  <strong>충돌 감지됨 ({events.length}건):</strong>{" "}
+                  <code>{topImpact.data.reqKey}</code>와 기존 요구사항 간 확인이 필요한 항목이 있습니다.
+                </div>
+              </div>
+              <button type="button" className="btn sm" onClick={() => setSelectedImpact(topImpact)}>
+                바로 비교하기 →
+              </button>
+            </section>
+          )}
 
           <div className="rqbar">
             <div className="seg">
               <button className={stateFilter === "ALL" ? "on" : ""} onClick={() => setStateFilter("ALL")}>
-                전체
+                전체 {counts.all}
               </button>
               <button className={stateFilter === "OPEN" ? "on" : ""} onClick={() => setStateFilter("OPEN")}>
                 진행중 {counts.open}
               </button>
-              <button
-                className={stateFilter === "COMPLETED" ? "on" : ""}
-                onClick={() => setStateFilter("COMPLETED")}
-              >
-                완료 {counts.confirmed}
+              <button className={stateFilter === "COMPLETED" ? "on" : ""} onClick={() => setStateFilter("COMPLETED")}>
+                요구사항 확정 {counts.confirmed}
               </button>
+              {events.length > 0 && (
+                <button className={stateFilter === "CONFLICT" ? "on" : ""} onClick={() => setStateFilter("CONFLICT")}>
+                  충돌 확인 {impactReqIds.size}
+                </button>
+              )}
             </div>
             <input
               className="srch"
@@ -188,10 +224,10 @@ export default function RequirementListPage() {
               ))}
               <span className="mf-note">
                 {picked.length === 0 ? (
-                  <>아무도 선택하지 않아 전체를 보여줍니다</>
+                  <>전체 담당자 표시 중</>
                 ) : (
                   <>
-                    {picked.length}명 선택 · <b>OR</b>로 필터링
+                    {picked.length}명 선택 · <b>OR</b> 필터
                   </>
                 )}
               </span>
@@ -201,41 +237,60 @@ export default function RequirementListPage() {
           {visible.length === 0 ? (
             <div className="placeholder">
               {rows.length === 0
-                ? "아직 등록된 요구사항이 없습니다. “＋ 새 요구사항”으로 첫 요구사항을 등록해보세요."
+                ? "아직 등록된 요구사항이 없습니다. “＋ 요구사항 등록”으로 첫 요구사항을 등록해보세요."
                 : "조건에 맞는 요구사항이 없습니다."}
             </div>
           ) : (
             <div className="rqlist">
-              {visible.map((r) => (
-                <Link
-                  key={r.id}
-                  className="rqrow"
-                  href={`/projects/${project.id}/requirements/${r.id}`}
-                >
-                  <span className="sdot" style={{ background: STEP_COLORS[workflowStage(r).number - 1] }} title={`${workflowStage(r).number}단계 · ${workflowStage(r).label}`} aria-hidden="true" />
-                  <span className="rq-stage">
-                    <b>{workflowStage(r).number}</b>
-                    {workflowStage(r).label}
-                  </span>
-                  <span className="rmid">{r.reqKey}</span>
-                  <span className="rtit">{r.content}</span>
-                  <span className="rt">
-                    {r.version ? (
-                      <span className="tagv">🏷 v{r.version}</span>
-                    ) : r.findingCount > 0 ? (
-                      <span className="lbl" style={{ padding: "1px 9px", background: "var(--surface-muted)", color: "var(--muted)" }}>
-                        검출 {r.findingCount}
+              {visible.map((r) => {
+                const progress = stageProgress(r);
+                const hasConflict = impactReqIds.has(r.id);
+                return (
+                  <Link key={r.id} className="rqrow" href={`/projects/${project.id}/requirements/${r.id}`}>
+                    <span className="rmid">{r.reqKey}</span>
+                    <span className="rtit">{r.content}</span>
+                    <span className="rq-dots-wrap" title={`${progress.label} (${friendlyStateLabel(r)})`}>
+                      <span className="rq-dots" aria-hidden="true">
+                        {[1, 2, 3, 4].map((dot) => (
+                          <span key={dot} style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                            <i className={progress.complete ? "complete" : dot <= progress.step ? "done" : ""} />
+                            {dot < 4 && (
+                              <b className={progress.complete ? "complete" : dot < progress.step ? "done" : ""} />
+                            )}
+                          </span>
+                        ))}
                       </span>
-                    ) : null}
-                    <span className="rasg">{r.assigneeName ?? "—"}</span>
-                    <span className="rup">{r.updatedAt ?? ""}</span>
-                  </span>
-                </Link>
-              ))}
+                      <span
+                        className={`rq-stage-pill ${progress.complete ? "complete" : progress.step >= 2 ? "active" : ""}`}
+                      >
+                        {progress.label}
+                      </span>
+                    </span>
+                    <span className="rt">
+                      {hasConflict && <span className="rq-conflict-pill">충돌 확인</span>}
+                      {r.version ? (
+                        <span className="tagv">v{r.version}</span>
+                      ) : r.findingCount > 0 ? (
+                        <span className="rq-stage-pill warn">검출 {r.findingCount}</span>
+                      ) : (
+                        <span className="rq-stage-pill">{friendlyStateLabel(r)}</span>
+                      )}
+                      <span className="rasg">{r.assigneeName ?? "—"}</span>
+                      <span className="rup">{r.updatedAt ?? ""}</span>
+                    </span>
+                  </Link>
+                );
+              })}
             </div>
           )}
         </main>
       </div>
+      <ImpactComparisonDialog
+        projectId={projectId}
+        event={selectedImpact}
+        onClose={() => setSelectedImpact(null)}
+        onRead={markRead}
+      />
     </div>
   );
 }

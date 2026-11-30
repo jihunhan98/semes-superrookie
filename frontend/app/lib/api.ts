@@ -528,13 +528,43 @@ export function confirmArtifact(
 export type JiraTarget = { id: number; baseUrl: string; jiraProjectKey: string; displayName: string; issueTypeId: string | null; revision: number };
 export type JiraTargetInput = Omit<JiraTarget, "id" | "revision"> & { userId: number; expectedRevision?: number };
 export type JiraIssueLink = { targetId: number; devIssueId: number; jiraIssueKey: string; url: string; created: boolean };
+export type JiraDiffLine = { kind: "SAME" | "REMOVED" | "ADDED"; text: string };
+export type JiraSyncResult = {
+  targetId: number;
+  devIssueId: number;
+  jiraIssueKey: string;
+  url: string;
+  remoteSummary: string;
+  remoteStatus: string;
+  remoteUpdatedAt: string | null;
+  remoteAssignee: string | null;
+  remoteLabels: string[];
+  localDescription: string;
+  remoteDescription: string;
+  modifiedInJira: boolean;
+  diffLines: JiraDiffLine[];
+};
+export type JiraConfirmResponse = {
+  targetId: number;
+  devIssueId: number;
+  jiraIssueKey: string;
+  url: string;
+  labelsUpdated: boolean;
+  transitioned: boolean;
+  remoteStatus: string;
+};
 export const listJiraTargets = (projectId: number, userId: number) => getJson<JiraTarget[]>(`/api/projects/${projectId}/jira/targets?userId=${userId}`);
 export const saveJiraTarget = (projectId: number, id: number | null, input: JiraTargetInput) => id === null
   ? postJson<JiraTarget>(`/api/projects/${projectId}/jira/targets`, input)
   : patchJson<JiraTarget>(`/api/projects/${projectId}/jira/targets/${id}`, input);
 export const deleteJiraTarget = (projectId: number, id: number, userId: number) => request<void>(`/api/projects/${projectId}/jira/targets/${id}?userId=${userId}`, { method: "DELETE" });
+export const listProjectJiraLinks = (projectId: number, userId: number) => getJson<JiraIssueLink[]>(`/api/projects/${projectId}/jira/links?userId=${userId}`);
 export const listJiraIssueLinks = (projectId: number, requirementId: number, userId: number) => getJson<JiraIssueLink[]>(`/api/projects/${projectId}/jira/requirements/${requirementId}/links?userId=${userId}`);
+export const openAllJiraIssues = (projectId: number, requirementId: number, userId: number, targetId: number) => postJson<JiraIssueLink[]>(`/api/projects/${projectId}/jira/requirements/${requirementId}/open-all`, { userId, targetId });
 export const openJiraIssue = (projectId: number, requirementId: number, issueId: number, userId: number, targetId: number) => postJson<JiraIssueLink>(`/api/projects/${projectId}/jira/requirements/${requirementId}/issues/${issueId}/open`, { userId, targetId });
+export const syncJiraIssue = (projectId: number, requirementId: number, issueId: number, userId: number, targetId: number) => postJson<JiraSyncResult>(`/api/projects/${projectId}/jira/requirements/${requirementId}/issues/${issueId}/sync`, { userId, targetId });
+export const pushJiraIssue = (projectId: number, requirementId: number, issueId: number, userId: number, targetId: number) => postJson<JiraIssueLink>(`/api/projects/${projectId}/jira/requirements/${requirementId}/issues/${issueId}/push`, { userId, targetId });
+export const confirmJiraIssue = (projectId: number, requirementId: number, issueId: number, userId: number, targetId: number, syncDescription = false) => postJson<JiraConfirmResponse>(`/api/projects/${projectId}/jira/requirements/${requirementId}/issues/${issueId}/confirm`, { userId, targetId, syncDescription });
 
 export function keepReviewFinding(projectId: number, requirementId: number, findingId: number, userId: number, content: string, reason?: string): Promise<RequirementDetail> {
   return postJson(`/api/projects/${projectId}/requirements/${requirementId}/findings/${findingId}/decision`, { userId, content, action: "KEEP", reason });

@@ -1,9 +1,10 @@
 "use client";
 
-import {useEffect,useState} from "react";
-import {usePathname} from "next/navigation";
-import {getGlossarySummary} from "../lib/api";
-import {getCurrentUser} from "../lib/session";
+import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
+import { getGlossarySummary, listJiraTargets, type JiraTarget } from "../lib/api";
+import { useImpactEvents } from "../lib/hooks/useImpactEvents";
+import { getCurrentUser } from "../lib/session";
 import Link from "next/link";
 import { colorFor } from "../lib/colors";
 
@@ -37,14 +38,33 @@ export default function ProjectSidebar({
   projectName: string;
   active: NavKey;
 }) {
-  const [pending,setPending]=useState<number|null>(null);
-  const pathname=usePathname();
-  useEffect(()=>{
-    let cancelled=false;
-    const refresh=()=>{const user=getCurrentUser();if(user)getGlossarySummary(projectId,user.id).then(v=>{if(!cancelled)setPending(v.pendingCount);}).catch(()=>{});};
-    refresh();window.addEventListener("focus",refresh);window.addEventListener("reqops:glossary-updated",refresh);
-    return ()=>{cancelled=true;window.removeEventListener("focus",refresh);window.removeEventListener("reqops:glossary-updated",refresh);};
-  },[projectId,pathname]);
+  const [pending, setPending] = useState<number | null>(null);
+  const [jiraTargets, setJiraTargets] = useState<JiraTarget[]>([]);
+  const { events } = useImpactEvents(projectId);
+  const pathname = usePathname();
+
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () => {
+      const user = getCurrentUser();
+      if (!user) return;
+      getGlossarySummary(projectId, user.id)
+        .then((v) => { if (!cancelled) setPending(v.pendingCount); })
+        .catch(() => {});
+      listJiraTargets(projectId, user.id)
+        .then((items) => { if (!cancelled) setJiraTargets(items); })
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("reqops:glossary-updated", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("reqops:glossary-updated", refresh);
+    };
+  }, [projectId, pathname]);
+
   return (
     <aside className="side">
       <Link href={`/projects/${projectId}`} className="pj">
@@ -72,19 +92,32 @@ export default function ProjectSidebar({
           {REQUIREMENTS_ICON}
         </svg>
         요구사항
+        {events.length > 0 && (
+          <span className="side-conflict-badge" aria-label={`미확인 충돌 알림 ${events.length}건`}>
+            {events.length}
+          </span>
+        )}
       </Link>
 
       <Link href={`/projects/${projectId}/artifacts`} className={`nav${active === "artifacts" ? " on" : ""}`}>
         <svg viewBox="0 0 16 16" fill="currentColor">
           {ARTIFACTS_ICON}
         </svg>
-        산출물
+        개발 산출물 · Jira
       </Link>
 
       <Link href={`/projects/${projectId}/glossary`} className={`nav${active === "glossary" ? " on" : ""}`}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3"><path d="M2 2h5l1 1 1-1h5v12H9l-1 1-1-1H2zM8 3v12"/></svg>
-        용어사전 {pending!=null&&pending>0&&<span className="glossary-nav-badge" aria-label={`확인할 용어 ${pending}개`}>{pending}</span>}
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3">
+          <path d="M2 2h5l1 1 1-1h5v12H9l-1 1-1-1H2zM8 3v12" />
+        </svg>
+        용어사전
+        {pending != null && pending > 0 && (
+          <span className="glossary-nav-badge" aria-label={`확인할 용어 ${pending}개`}>
+            {pending}
+          </span>
+        )}
       </Link>
+
       <div className="nl">프로젝트</div>
       <Link href={`/projects/${projectId}/settings`} className={`nav${active === "settings" ? " on" : ""}`}>
         <svg viewBox="0 0 16 16" fill="currentColor">
@@ -92,6 +125,15 @@ export default function ProjectSidebar({
         </svg>
         설정
       </Link>
+
+      <div className="side-jira-footer">
+        <Link href={`/projects/${projectId}/settings`} className="side-jira-box">
+          <strong>{jiraTargets.length > 0 ? "◆ 사내 Jira 연결됨" : "◆ 사내 Jira 연결 설정"}</strong>
+          {jiraTargets.length > 0
+            ? `${jiraTargets.map((t) => t.jiraProjectKey).slice(0, 2).join(", ")}${jiraTargets.length > 2 ? ` 외 ${jiraTargets.length - 2}` : ""}`
+            : "프로젝트 설정에서 Jira를 연결하세요"}
+        </Link>
+      </div>
     </aside>
   );
 }
