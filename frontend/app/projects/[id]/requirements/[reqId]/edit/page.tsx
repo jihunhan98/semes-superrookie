@@ -8,7 +8,6 @@ import styles from "../../../../../components/RequirementReviewPage.module.css";
 import RequirementImpactPanel from "../../../../../components/RequirementImpactPanel";
 import Header from "../../../../../components/Header";
 import ProjectSidebar from "../../../../../components/ProjectSidebar";
-import WorkflowStepper from "../../../../../components/WorkflowStepper";
 import Modal from "../../../../../components/Modal";
 import ConsensusDocumentPreview from "../../../../../components/ConsensusDocumentPreview";
 import { hasRequirementChanges } from "../../../../../lib/review/consensus.mjs";
@@ -45,8 +44,6 @@ function today() {
   }).format(new Date());
 }
 
-type CopilotTab = "proposals" | "impacts" | "reanalyze";
-
 export default function RequirementEditPage() {
   const router = useRouter();
   const params = useParams<{ id: string; reqId: string }>();
@@ -61,7 +58,8 @@ export default function RequirementEditPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [dirtyDraft, setDirtyDraft] = useState(false);
   const [manualDraft, setManualDraft] = useState<string | null>(null);
-  const [copilotTab, setCopilotTab] = useState<CopilotTab>("proposals");
+  const [reanalyzeOpen, setReanalyzeOpen] = useState(false);
+  const [impactsOpen, setImpactsOpen] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
@@ -101,6 +99,7 @@ export default function RequirementEditPage() {
       (choices[f.id].action === "EDIT" && !choices[f.id].replacement?.trim()) ||
       (choices[f.id].action === "APPLY" && !f.proposals?.[choices[f.id].proposalIndex ?? 0]),
   ).length;
+  const decidedCount = reviewed ? findings.length : findings.length - unresolved;
   const blocking = findings.filter((f) => f.severity === "BLOCKING" && (f.resolutionState === "OPEN" || f.resolutionState === "KEPT"));
 
   function accept(r: RequirementDetail, ref: RefinementView, restore = false) {
@@ -222,7 +221,7 @@ export default function RequirementEditPage() {
       const r = await diffAnalyzeRequirement(projectId, requirementId, { userId: user.id, content, reason: prompt.trim() });
       const ref = await getRefinement(projectId, requirementId, user.id);
       accept(r, ref);
-      setCopilotTab("proposals");
+      setReanalyzeOpen(false);
       window.dispatchEvent(new Event("reqops:glossary-updated"));
     } catch (e) {
       setError(e instanceof Error ? e.message : "AI 분석에 실패했습니다.");
@@ -367,7 +366,7 @@ export default function RequirementEditPage() {
             : dirtyDraft
               ? "작성 중인 문장을 반영하거나 취소해주세요."
               : unresolved
-                ? `검토 항목 ${unresolved}건의 AI 제안 반영·직접 수정·원문 유지를 선택해주세요.`
+                ? `항목마다 ‘이대로 고치기 / 직접 고치기 / 원문 유지’ 중 하나만 선택하세요.`
                 : !draft.trim()
                   ? "최종 본문을 입력해주세요."
                   : missing
@@ -375,6 +374,9 @@ export default function RequirementEditPage() {
                     : composed.error
                       ? composed.error
                       : "";
+
+  const canConfirm = !busy && !loading && !pendingManual && (reviewed || !disabledReason);
+  const canAnalyze = !busy && !analyzing && !dirtyDraft && (pendingManual || !composed.error) && !!(manualDraft ?? draft).trim();
 
   if (!project || !requirement) {
     return (
@@ -393,36 +395,81 @@ export default function RequirementEditPage() {
       <div className="body">
         {sidebarOpen && <ProjectSidebar projectId={projectId} projectName={project.name} active="requirements" />}
         <main className={`main requirement-review-page proposal-review-page ${styles.page}`}>
-          <WorkflowStepper step={2} />
           <div className="crumb">
-            <Link href={`/projects/${projectId}/requirements`}>요구사항</Link> / {requirement.reqKey} / 검토·수정
+            <Link href={`/projects/${projectId}/requirements`}>요구사항</Link> / {requirement.reqKey} / 검토 · 수정
           </div>
 
-          <section className={styles.heading}>
-            <div>
-              <div className={styles.eyebrow}>
-                <span>{requirement.reqKey}</span>
-                <i />
-                <ReviewIcon name="sparkles" size={13} />
-                AI 검토 · 코파일럿
-              </div>
-              <h1>요구사항 검토 및 확정</h1>
-              <p>좌측에서 본문을 확인·편집하고, 우측 AI 코파일럿에서 품질 제안과 충돌을 한 화면에서 결정합니다.</p>
+          {/* Slim 1-Line Page Header */}
+          <header className={styles.pageHead}>
+            <div className={styles.headLeft}>
+              <span className={styles.reqTag}>{requirement.reqKey}</span>
+              <h1>요구사항 검토 · 수정</h1>
+              {loading && (
+                <span className={styles.statusChip}>
+                  <ReviewIcon name="clock" size={13} />
+                  AI 분석 중
+                </span>
+              )}
+              {!loading && incomplete && (
+                <span className={`${styles.statusChip} ${styles.statusChipWarn}`}>분석 확인 필요</span>
+              )}
             </div>
-            <div className={styles.headingMeta}>
-              <span className={`${styles.analysisBadge} ${loading ? styles.badgeLoading : incomplete ? styles.badgeError : ""}`}>
-                <ReviewIcon name={loading ? "clock" : "check"} size={14} />
-                {loading ? "분석 중" : incomplete ? "분석 확인 필요" : reviewed ? "검토 완료" : "AI 분석 완료"}
-              </span>
+
+            <div className={styles.headRight}>
+              {findings.length > 0 && (
+                <span className={`${styles.progressPill} ${unresolved === 0 || reviewed ? styles.progressPillDone : ""}`}>
+                  {unresolved === 0 || reviewed ? (
+                    <>
+                      검토 완료 <b>{findings.length} / {findings.length}건</b>
+                    </>
+                  ) : (
+                    <>
+                      검토 진행 <b>{decidedCount} / {findings.length}건 완료</b> · 남은 항목 {unresolved}건
+                    </>
+                  )}
+                </span>
+              )}
+
+              {impactEvents.length > 0 && (
+                <button
+                  type="button"
+                  className={`${styles.toolBtn} ${styles.toolBtnAlert}`}
+                  aria-expanded={impactsOpen}
+                  onClick={() => setImpactsOpen((v) => !v)}
+                >
+                  <ReviewIcon name="alert" size={14} />
+                  상충 분석 {impactEvents.length}건
+                </button>
+              )}
+
+              <button
+                type="button"
+                className={`${styles.toolBtn} ${pendingManual ? styles.toolBtnActive : ""}`}
+                disabled={busy || loading || dirtyDraft}
+                onClick={() => setManualDraft(pendingManual ? null : draft)}
+              >
+                {pendingManual ? "미리보기로 돌아가기" : "본문 직접 수정"}
+              </button>
+
+              <button
+                type="button"
+                className={`${styles.toolBtn} ${reanalyzeOpen ? styles.toolBtnActive : ""}`}
+                disabled={busy || analyzing}
+                aria-expanded={reanalyzeOpen}
+                onClick={() => setReanalyzeOpen((v) => !v)}
+              >
+                <ReviewIcon name="refresh" size={14} />
+                {analyzing ? "AI 분석 중…" : "AI 다시 분석"}
+              </button>
             </div>
-          </section>
+          </header>
 
           {loading && (
             <div className="ai-review-loading" role="status">
               <span className="ai-review-spinner" />
               <div>
-                <b>AI가 품질 검토와 기존 요구사항 충돌 여부를 분석하고 있습니다.</b>
-                <p>동작 조건·수치·수행 주체·예외 누락과 기존 요구사항 간 상충을 함께 확인합니다.</p>
+                <b>AI가 품질 검토와 기존 요구사항 상충 여부를 분석하고 있습니다.</b>
+                <p>어디가 문제인지, 왜 문제인지, 어떻게 고치면 좋은지 정리하고 있습니다.</p>
               </div>
             </div>
           )}
@@ -439,46 +486,61 @@ export default function RequirementEditPage() {
             <p className="lmsg">현재는 규칙 검토 결과입니다. AI 문맥 검토가 필요하면 ‘AI 다시 분석’을 실행해주세요.</p>
           )}
 
-          {/* 2-Column Split Workspace */}
+          {/* Collapsible Re-analyze Drawer */}
+          {reanalyzeOpen && (
+            <section className={styles.utilityDrawer} aria-label="AI 다시 분석">
+              <div className={styles.utilityDrawerHead}>
+                <strong>AI에게 추가 검토 지시 (선택 사항)</strong>
+                <button type="button" className={styles.toolBtn} onClick={() => setReanalyzeOpen(false)}>
+                  닫기
+                </button>
+              </div>
+              <textarea
+                id="additional-review"
+                rows={3}
+                value={prompt}
+                disabled={busy || loading}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="지시 없이 바로 다시 분석하거나, 중점적으로 볼 조건을 입력하세요. (예: 알람 조치 후 재할당 예외 조건을 중점 검토해줘)"
+              />
+              <div className={styles.utilityDrawerActions}>
+                <button type="button" className="btn prim" disabled={!canAnalyze} onClick={analyze}>
+                  {analyzing ? "AI 분석 중…" : "지금 AI 다시 분석"}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Collapsible Impact Events Drawer */}
+          {impactsOpen && impactEvents.length > 0 && (
+            <section className={styles.utilityDrawer} aria-label="기존 요구사항 상충 분석">
+              <div className={styles.utilityDrawerHead}>
+                <strong>기존 확정 요구사항 상충 분석 ({impactEvents.length}건)</strong>
+                <button type="button" className={styles.toolBtn} onClick={() => setImpactsOpen(false)}>
+                  닫기
+                </button>
+              </div>
+              <RequirementImpactPanel projectId={projectId} requirementId={requirementId} />
+            </section>
+          )}
+
+          {/* Clean 2-Column Split: 48% Live Document / 52% Focused 3-Block Review Card */}
           <div className={styles.splitWorkspace}>
-            {/* Left: Live Requirement Document & Direct Editor */}
-            <section className={styles.editorColumn}>
-              <div className={styles.editorCard}>
-                <div className={styles.editorToolbar}>
-                  <div className={styles.segmented} role="tablist" aria-label="본문 보기 모드">
+            <section className={styles.leftColumn}>
+              {pendingManual ? (
+                <div className={styles.manualCard}>
+                  <header className={styles.manualHead}>
+                    <strong>요구사항 본문 직접 수정</strong>
                     <button
                       type="button"
-                      className={!pendingManual ? styles.active : ""}
-                      disabled={busy || loading || dirtyDraft}
+                      className={styles.toolBtn}
+                      disabled={busy || loading}
                       onClick={() => setManualDraft(null)}
                     >
-                      인라인 검토 본문
+                      취소
                     </button>
-                    <button
-                      type="button"
-                      className={pendingManual ? styles.active : ""}
-                      disabled={busy || loading || dirtyDraft}
-                      onClick={() => setManualDraft(draft)}
-                    >
-                      본문 직접 수정
-                    </button>
-                  </div>
-                  <div className={styles.toolbarActions}>
-                    <button
-                      type="button"
-                      className={styles.secondaryButton}
-                      disabled={busy || analyzing || dirtyDraft || (!pendingManual && !!composed.error) || !(manualDraft ?? draft).trim()}
-                      onClick={analyze}
-                    >
-                      <ReviewIcon name="refresh" size={14} />
-                      {analyzing ? "AI 분석 중…" : pendingManual ? "수정 본문 AI 검토" : "AI 다시 분석"}
-                    </button>
-                  </div>
-                </div>
-
-                {pendingManual ? (
-                  <label className={styles.manualEditorWrap}>
-                    <span>수정할 최종 본문</span>
+                  </header>
+                  <div className={styles.manualBody}>
                     <textarea
                       value={manualDraft}
                       onChange={(e) => setManualDraft(e.target.value)}
@@ -486,25 +548,27 @@ export default function RequirementEditPage() {
                       disabled={busy || loading}
                       aria-label="요구사항 본문 직접 수정"
                     />
-                    <small>작성 후 오른쪽 위의 ‘수정 본문 AI 검토’ 버튼을 누르면 변경된 구절을 검토합니다.</small>
-                  </label>
-                ) : (
-                  <RequirementReviewDocument
-                    baseline={baseline}
-                    content={draft}
-                    findings={findings}
-                    choices={choices}
-                    ranges={composed.ranges}
-                    selectedId={selectedId}
-                    onSelect={(id) => {
-                      setSelectedId(id);
-                      setCopilotTab("proposals");
-                    }}
-                    reqKey={requirement.reqKey}
-                    error={composed.error}
-                  />
-                )}
-              </div>
+                    <div className={styles.manualFooter}>
+                      <small>수정한 뒤 ‘수정 본문 AI 검토’를 누르면 바뀐 문장을 다시 분석합니다.</small>
+                      <button type="button" className="btn prim" disabled={!canAnalyze} onClick={analyze}>
+                        {analyzing ? "AI 분석 중…" : "수정 본문 AI 검토"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <RequirementReviewDocument
+                  baseline={baseline}
+                  content={draft}
+                  findings={findings}
+                  choices={choices}
+                  ranges={composed.ranges}
+                  selectedId={selectedId}
+                  onSelect={setSelectedId}
+                  reqKey={requirement.reqKey}
+                  error={composed.error}
+                />
+              )}
 
               {refinement && refinement.newTermCount > 0 && (
                 <div className={styles.glossaryStrip}>
@@ -514,105 +578,34 @@ export default function RequirementEditPage() {
               )}
             </section>
 
-            {/* Right: Sticky AI Review Copilot */}
-            <aside className={styles.copilotColumn} aria-label="AI 검토 코파일럿">
-              <div className={styles.copilotHeader}>
-                <div className={styles.copilotTitleRow}>
-                  <h2>
-                    <ReviewIcon name="sparkles" size={15} />
-                    AI 검토 코파일럿
-                  </h2>
-                  <span className={styles.copilotStats}>
-                    결정 {reviewed ? findings.length : findings.length - unresolved} / {findings.length}
-                  </span>
+            <section className={styles.rightColumn} aria-label="항목별 검토 상세">
+              {!loading && !reviewed && (!incomplete || findings.length > 0) && (
+                <RequirementProposalCards
+                  key={`${requirement.reviewContext?.inputHash}:${findings.map((f) => f.id).join(",")}`}
+                  findings={findings}
+                  choices={choices}
+                  selectedId={selectedId}
+                  onSelect={setSelectedId}
+                  onDirtyChange={setDirtyDraft}
+                  onChange={(id, d) => {
+                    setNotice("");
+                    setChoices((prev) => ({ ...prev, [id]: d }));
+                  }}
+                  disabled={busy || analyzing}
+                />
+              )}
+
+              {reviewed && (
+                <div className={styles.reviewedCard} role="status">
+                  <b>모든 검토 항목 결정을 저장했습니다.</b>
+                  <p>
+                    {contentChanged
+                      ? "변경된 최종 본문으로 아래 ‘검토 완료 후 확정 →’ 버튼을 눌러 고객 합의를 기록해주세요."
+                      : "등록 본문과 동일하여 추가 고객 합의 없이 바로 확정할 수 있습니다."}
+                  </p>
                 </div>
-                <div className={styles.copilotTabs} role="tablist">
-                  <button
-                    type="button"
-                    className={`${styles.copilotTab} ${copilotTab === "proposals" ? styles.copilotTabActive : ""}`}
-                    onClick={() => setCopilotTab("proposals")}
-                  >
-                    품질 제안 <span className={styles.tabBadge}>{findings.length}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.copilotTab} ${copilotTab === "impacts" ? styles.copilotTabActive : ""}`}
-                    onClick={() => setCopilotTab("impacts")}
-                  >
-                    충돌 분석{" "}
-                    <span className={`${styles.tabBadge} ${impactEvents.length > 0 ? styles.tabBadgeRed : ""}`}>
-                      {impactEvents.length}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.copilotTab} ${copilotTab === "reanalyze" ? styles.copilotTabActive : ""}`}
-                    onClick={() => setCopilotTab("reanalyze")}
-                  >
-                    추가 검토 지시
-                  </button>
-                </div>
-              </div>
-
-              <div className={styles.copilotScroll}>
-                {copilotTab === "proposals" && (
-                  <>
-                    {!loading && !reviewed && (!incomplete || findings.length > 0) && (
-                      <RequirementProposalCards
-                        key={`${requirement.reviewContext?.inputHash}:${findings.map((f) => f.id).join(",")}`}
-                        findings={findings}
-                        choices={choices}
-                        selectedId={selectedId}
-                        onSelect={setSelectedId}
-                        onDirtyChange={setDirtyDraft}
-                        onChange={(id, d) => {
-                          setNotice("");
-                          setChoices((prev) => ({ ...prev, [id]: d }));
-                        }}
-                        disabled={busy || analyzing}
-                      />
-                    )}
-                    {reviewed && (
-                      <div className="proposal-review-saved" role="status">
-                        <b>변경 제안 검토를 완료했습니다.</b>
-                        <p>
-                          선택한 수정안과 제외 결정을 저장했습니다.{" "}
-                          {contentChanged
-                            ? "변경한 최종 본문으로 고객 합의를 기록합니다."
-                            : "등록·기존 확정 본문과 같아 추가 고객 합의 없이 확정할 수 있습니다."}
-                        </p>
-                      </div>
-                    )}
-                  </>
-                )}
-
-                {copilotTab === "impacts" && (
-                  <RequirementImpactPanel projectId={projectId} requirementId={requirementId} />
-                )}
-
-                {copilotTab === "reanalyze" && (
-                  <div className={styles.reanalyzeBox}>
-                    <label htmlFor="additional-review">AI에게 중점 검토 지시 (선택 사항)</label>
-                    <textarea
-                      id="additional-review"
-                      rows={4}
-                      value={prompt}
-                      disabled={busy || loading}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      placeholder="예: 알람 조치 후 재할당과 최소 SOC 제한 조건의 우선순위 예외를 중점적으로 검토해줘"
-                    />
-                    <button
-                      type="button"
-                      className="btn prim"
-                      disabled={busy || analyzing || dirtyDraft || (!pendingManual && !!composed.error) || !(manualDraft ?? draft).trim()}
-                      onClick={analyze}
-                    >
-                      {analyzing ? "AI 분석 중…" : "지시 반영해 AI 다시 분석"}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </aside>
+              )}
+            </section>
           </div>
 
           {dirtyDraft && (
@@ -631,18 +624,21 @@ export default function RequirementEditPage() {
             </p>
           )}
 
-          <footer className={`stage-action-bar ${styles.actionBar}`}>
+          {/* Non-overlapping Bottom Confirmation Bar */}
+          <footer className={styles.actionBar}>
             <div className={styles.footerText}>
-              <span className={styles.footerCheck}>
-                <ReviewIcon name={unresolved && !reviewed ? "clock" : "check"} size={18} />
+              <span className={`${styles.footerCheck} ${canConfirm ? styles.footerCheckDone : ""}`}>
+                <ReviewIcon name={canConfirm ? "check" : "clock"} size={18} />
               </span>
               <div>
                 <b>
                   {reviewed
                     ? contentChanged
-                      ? "고객 합의 후 확정"
-                      : "본문 변경 없이 확정"
-                    : `검토 결정 ${findings.length - unresolved} / ${findings.length}`}
+                      ? "고객 합의 기록 후 확정할 수 있습니다."
+                      : "본문 변경 없이 바로 확정할 수 있습니다."
+                    : unresolved > 0
+                      ? `남은 검토 항목 ${unresolved}건을 결정하면 확정할 수 있습니다.`
+                      : "모든 검토 항목이 결정되었습니다. 확정할 수 있습니다."}
                 </b>
                 <span>
                   {pendingManual
@@ -653,34 +649,37 @@ export default function RequirementEditPage() {
                         : "본문이 바뀌지 않아 추가 고객 합의 없이 다음 단계로 이동합니다."
                       : disabledReason ||
                         (contentChanged
-                          ? "선택한 내용을 저장하고 고객 합의를 기록합니다."
-                          : "등록 본문을 유지하면 추가 고객 합의 없이 확정합니다.")}
+                          ? "선택한 수정 사항을 저장하고 고객 합의를 기록합니다."
+                          : "원문을 유지하면 추가 고객 합의 없이 확정합니다.")}
                 </span>
               </div>
             </div>
-            <button className="btn" disabled={busy || loading} onClick={hold}>
-              보류
-            </button>
-            <button
-              className="btn prim"
-              disabled={busy || loading || pendingManual || (!reviewed && !!disabledReason)}
-              title={
-                pendingManual
-                  ? disabledReason
-                  : reviewed
-                    ? contentChanged
-                      ? "고객 합의를 기록합니다."
-                      : "본문 변경 없이 확정합니다."
-                    : disabledReason
-              }
-              onClick={() => {
-                setError(null);
-                if (reviewed) continueReviewed();
-                else finishReview();
-              }}
-            >
-              {busy ? "요구사항 처리 중…" : "고객 합의 기록 및 확정 →"}
-            </button>
+
+            <div className={styles.footerButtons}>
+              <button className="btn" disabled={busy || loading} onClick={hold}>
+                보류
+              </button>
+              <button
+                className="btn prim"
+                disabled={!canConfirm}
+                title={
+                  pendingManual
+                    ? disabledReason
+                    : reviewed
+                      ? contentChanged
+                        ? "고객 합의를 기록합니다."
+                        : "본문 변경 없이 확정합니다."
+                      : disabledReason
+                }
+                onClick={() => {
+                  setError(null);
+                  if (reviewed) continueReviewed();
+                  else finishReview();
+                }}
+              >
+                {busy ? "요구사항 처리 중…" : "검토 완료 후 확정 →"}
+              </button>
+            </div>
           </footer>
         </main>
       </div>

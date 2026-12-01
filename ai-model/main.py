@@ -399,15 +399,17 @@ def generate_artifact(req: ArtifactGenerateRequest) -> ArtifactGenerateResponse:
         content = _ask_llm_artifact(
             req.type, title, quote, req.requirementContent, req.reason,
             req.existing, req.reqKey, req.issueContent, req.currentContent)
+        evidence_errors: list[str] = []
+        numeric_errors: list[str] = []
         for attempt in range(2):
             if not artifacts.is_valid_v2_shape(req.type, content):
                 raise ValueError("산출물의 필수 업무 내용이 비어 있습니다.")
             validation.attach_source_evidence(content, req.type, req.reqKey, req.issueQuote, sources)
             evidence_errors = validation.validate_evidence(content, sources)
             numeric_errors = validation.numeric_concerns(content, "\n".join(sources.values()))
-            if not evidence_errors and not numeric_errors:
+            if not evidence_errors:
                 break
-            if attempt == 0 and evidence_errors and not numeric_errors:
+            if attempt == 0:
                 log.warning("산출물 근거 인용 검증 실패: type=%s errors=%s; 한 번 재요청", req.type, evidence_errors[:5])
                 correction = ("기존 산출물의 업무 내용을 유지하고 evidence만 수정하세요. "
                               "field는 실제 산출물의 JSON 경로를, reqKey는 입력의 실제 요구사항 ID를, "
@@ -417,10 +419,13 @@ def generate_artifact(req: ArtifactGenerateRequest) -> ArtifactGenerateResponse:
                     req.type, title, quote, req.requirementContent, correction,
                     req.existing, req.reqKey, req.issueContent, content)
                 continue
-            raise ValueError("; ".join((evidence_errors + numeric_errors)[:5]))
-        content.setdefault("legacyExtras", {})["quality"] = {"status": "GROUNDED", "concerns": []}
+            log.warning("산출물 근거 인용 자동 복구 적용: type=%s warnings=%s", req.type, evidence_errors[:5])
+            validation.repair_evidence(content, req.type, req.reqKey, req.issueQuote, sources)
+        concerns = (evidence_errors + numeric_errors)[:8]
+        quality_status = "GROUNDED" if not concerns else "PARTIAL_GROUNDED"
+        content.setdefault("legacyExtras", {})["quality"] = {"status": quality_status, "concerns": concerns}
         elapsed = int((time.monotonic() - started) * 1000)
-        log.info("artifacts.generate type=%s engine=%s %dms", req.type, PROVIDER.name, elapsed)
+        log.info("artifacts.generate type=%s engine=%s status=%s %dms", req.type, PROVIDER.name, quality_status, elapsed)
         return ArtifactGenerateResponse(content=content, engine=PROVIDER.name, elapsedMs=elapsed)
     except Exception as exc:
         log.warning("AI 산출물 생성 실패: %s", exc)

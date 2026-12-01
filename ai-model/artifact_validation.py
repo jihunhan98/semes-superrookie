@@ -13,20 +13,117 @@ def checked_context(value):
     return text
 
 
+def _resolve_source_key(req_key, sources):
+    if not isinstance(req_key, str):
+        return None
+    if req_key in sources:
+        return req_key
+    target = req_key.strip().lower()
+    if not target:
+        return None
+    for key in sources:
+        if isinstance(key, str) and key.strip().lower() == target:
+            return key
+    return None
+
+
+def _normalized_find(quote, source, mode):
+    """Find quote in source under a normalization mode and return the original substring."""
+    if mode == 'ws':
+        def build(text):
+            chars, indices = [], []
+            prev_ws = False
+            for idx, ch in enumerate(text):
+                if ch.isspace():
+                    if chars and not prev_ws:
+                        chars.append(' ')
+                        indices.append(idx)
+                        prev_ws = True
+                else:
+                    chars.append(ch)
+                    indices.append(idx)
+                    prev_ws = False
+            while chars and chars[-1] == ' ':
+                chars.pop()
+                indices.pop()
+            return ''.join(chars), indices
+    else:
+        def build(text):
+            chars, indices = [], []
+            for idx, ch in enumerate(text):
+                if ch.isalnum() or ch == '%':
+                    chars.append(ch.lower())
+                    indices.append(idx)
+            return ''.join(chars), indices
+
+    norm_source, src_idx = build(source)
+    norm_quote, _ = build(quote)
+    min_len = 1 if mode == 'ws' else 8
+    if len(norm_quote) < min_len:
+        return None
+    pos = norm_source.find(norm_quote)
+    if pos == -1:
+        return None
+    start = src_idx[pos]
+    end = src_idx[pos + len(norm_quote) - 1] + 1
+    return source[start:end].strip()
+
+
+def _find_matching_quote(quote, source):
+    if not isinstance(quote, str) or not isinstance(source, str):
+        return None
+    cleaned = quote.strip().strip('"\'“”‘’').strip()
+    if not cleaned:
+        return None
+    if cleaned in source:
+        return cleaned
+    # Strip common leading bullet/list markers (e.g. "1. ", "- ", "• ")
+    debulleted = re.sub(r'^(?:\d+[.)]\s*|[-•·*]\s+)', '', cleaned).strip()
+    if debulleted and debulleted in source:
+        return debulleted
+
+    for candidate in (cleaned, debulleted):
+        if not candidate:
+            continue
+        matched = _normalized_find(candidate, source, 'ws')
+        if matched:
+            return matched
+        matched = _normalized_find(candidate, source, 'alnum')
+        if matched:
+            return matched
+
+    # If the LLM concatenated or paraphrased part of a multi-clause quote, try matching long clauses.
+    clauses = [c.strip() for c in re.split(r'[\n.;!?]+', debulleted or cleaned) if len(c.strip()) >= 10]
+    clauses.sort(key=len, reverse=True)
+    for clause in clauses:
+        matched = _normalized_find(clause, source, 'ws') or _normalized_find(clause, source, 'alnum')
+        if matched:
+            return matched
+    return None
+
+
 def validate_evidence(content, sources):
     evidence = content.get('evidence', [])
     errors = []
     if not isinstance(evidence, list) or not evidence:
         return ['산출물 필드별 원문 근거가 없습니다.']
     for item in evidence:
-        if not isinstance(item, dict): errors.append('근거 형식 오류'); continue
+        if not isinstance(item, dict):
+            errors.append('근거 형식 오류')
+            continue
         quote = item.get('quote', '')
         req_key = item.get('reqKey')
-        if not isinstance(req_key, str) or req_key not in sources:
+        resolved_key = _resolve_source_key(req_key, sources)
+        if not resolved_key:
             errors.append(f'존재하지 않는 요구사항 ID: {req_key}')
-        elif not isinstance(quote, str) or not quote or quote not in sources[req_key]:
-            errors.append(f'요구사항 {req_key} 원문에 없는 근거 구절입니다.')
-        path = item.get('field','')
+        else:
+            item['reqKey'] = resolved_key
+            matched_quote = _find_matching_quote(quote, sources[resolved_key])
+            if not matched_quote:
+                errors.append(f'요구사항 {resolved_key} 원문에 없는 근거 구절입니다.')
+            else:
+                item['quote'] = matched_quote
+        path = item.get('field', '')
         try:
             resolve_evidence_field(content, path)
         except (KeyError, TypeError, ValueError, IndexError):
@@ -59,11 +156,43 @@ def attach_source_evidence(content, type_, req_key, issue_quote, sources):
              'nonfunctional': 'overview', 'detail-design': 'description'}.get(type_)
     if not field or not content.get(field):
         return
-    source = sources.get(req_key, '')
+    resolved_key = _resolve_source_key(req_key, sources) or next(
+        (k for k, v in sources.items() if isinstance(v, str) and v.strip()), None
+    )
+    if not resolved_key:
+        return
+    source = sources.get(resolved_key, '')
     if not isinstance(source, str) or not source.strip():
         return
-    quote = issue_quote if isinstance(issue_quote, str) and issue_quote.strip() and issue_quote in source else source.strip()[:500]
-    content['evidence'] = [{'field': field, 'reqKey': req_key, 'quote': quote}]
+    matched_issue = _find_matching_quote(issue_quote, source) if isinstance(issue_quote, str) else None
+    quote = matched_issue or source.strip()[:500]
+    content['evidence'] = [{'field': field, 'reqKey': resolved_key, 'quote': quote}]
+
+
+def repair_evidence(content, type_, req_key, issue_quote, sources):
+    """Keep verified evidence items and replace completely invalid citations with verified source excerpts."""
+    raw = content.get('evidence', [])
+    cleaned = []
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            resolved_key = _resolve_source_key(item.get('reqKey'), sources)
+            if not resolved_key:
+                continue
+            matched_quote = _find_matching_quote(item.get('quote', ''), sources[resolved_key])
+            if not matched_quote:
+                continue
+            path = item.get('field', '')
+            try:
+                resolve_evidence_field(content, path)
+            except (KeyError, TypeError, ValueError, IndexError):
+                continue
+            cleaned.append({'field': path, 'reqKey': resolved_key, 'quote': matched_quote})
+    content['evidence'] = cleaned
+    if not cleaned:
+        attach_source_evidence(content, type_, req_key, issue_quote, sources)
+
 
 
 def numeric_concerns(content, source):

@@ -73,16 +73,45 @@ class ArtifactEvidenceRecoveryTests(unittest.TestCase):
         self.assertEqual(result.content['evidence'], correct['evidence'])
         self.assertEqual(len(provider.calls), 1)
 
-    def test_persistent_fabricated_quote_still_fails(self):
+    def test_normalized_quote_and_case_insensitive_req_key_snap_without_retry(self):
+        source_multiline = '1. 외부 이벤트 메시지를\n   수신하여 태스크를 생성한다.'
+        drifted = document([{'field': 'overview', 'reqKey': 'req-04', 'quote': '외부 이벤트 메시지를 수신하여 태스크를 생성한다'}])
+        provider = Provider([drifted])
+        with patch.object(main, 'PROVIDER', provider):
+            result = main.generate_artifact(main.ArtifactGenerateRequest(
+                type='nonfunctional', reqKey='REQ-04', requirementContent=source_multiline,
+                issueTitle='외부 이벤트 기반 생성', issueQuote=source_multiline))
+        self.assertEqual(len(provider.calls), 1)
+        self.assertEqual(result.content['evidence'][0]['reqKey'], 'REQ-04')
+        self.assertIn(result.content['evidence'][0]['quote'], source_multiline)
+        self.assertEqual(result.content['legacyExtras']['quality']['status'], 'GROUNDED')
+
+    def test_persistent_unmatched_quote_recovers_with_partial_grounded_warning(self):
         invalid = document([{'field': 'overview', 'reqKey': 'REQ-1', 'quote': '원문에 없는 값'}])
         provider = Provider([invalid])
         with patch.object(main, 'PROVIDER', provider):
-            with self.assertRaises(HTTPException) as failure:
-                main.generate_artifact(main.ArtifactGenerateRequest(
-                    type='nonfunctional', reqKey='REQ-1', requirementContent=SOURCE,
-                    issueTitle='외부 이벤트 기반 생성', issueQuote=SOURCE))
-        self.assertEqual(failure.exception.status_code, 502)
+            result = main.generate_artifact(main.ArtifactGenerateRequest(
+                type='nonfunctional', reqKey='REQ-1', requirementContent=SOURCE,
+                issueTitle='외부 이벤트 기반 생성', issueQuote=SOURCE))
         self.assertEqual(len(provider.calls), 2)
+        self.assertEqual(result.content['evidence'], [{'field': 'overview', 'reqKey': 'REQ-1', 'quote': SOURCE}])
+        quality = result.content['legacyExtras']['quality']
+        self.assertEqual(quality['status'], 'PARTIAL_GROUNDED')
+        self.assertTrue(any('원문에 없는 근거 구절' in c for c in quality['concerns']))
+
+    def test_numeric_concern_is_non_blocking_warning(self):
+        doc = document([{'field': 'overview', 'reqKey': 'REQ-1', 'quote': SOURCE}])
+        doc['constraintsNote'] = '응답 시간은 500ms 이하를 권장한다.'
+        provider = Provider([doc])
+        with patch.object(main, 'PROVIDER', provider):
+            result = main.generate_artifact(main.ArtifactGenerateRequest(
+                type='nonfunctional', reqKey='REQ-1', requirementContent=SOURCE,
+                issueTitle='외부 이벤트 기반 생성', issueQuote=SOURCE))
+        self.assertEqual(len(provider.calls), 1)
+        quality = result.content['legacyExtras']['quality']
+        self.assertEqual(quality['status'], 'PARTIAL_GROUNDED')
+        self.assertTrue(any('500ms' in c for c in quality['concerns']))
+
 
 
 if __name__ == '__main__':
