@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import styles from "./JiraBridgeTest.module.css";
 
@@ -26,7 +26,7 @@ type JiraIssueType = { id: string; name: string; subtask: boolean };
 const DUMMY_PRESETS: Array<{ id: string; label: string; summary: string; template: SemesTemplate }> = [
   {
     id: "amr-assign",
-    label: "프리셋 1 · AMR 태스크 할당 엔진",
+    label: "AMR 태스크 할당 엔진",
     summary: "[VCS] 우선순위(1~99)·선요청·맨해튼 거리 기반 AMR 태스크 할당 엔진",
     template: {
       symptom:
@@ -62,7 +62,7 @@ const DUMMY_PRESETS: Array<{ id: string; label: string; summary: string; templat
   },
   {
     id: "alarm-recovery",
-    label: "프리셋 2 · 알람 조치 후 태스크 재할당",
+    label: "알람 조치 후 태스크 재할당",
     summary: "[VCS] AMR 태스크 진행 중 알람 발생·조치 후 기존 태스크 자동 재할당",
     template: {
       symptom:
@@ -94,6 +94,41 @@ const DUMMY_PRESETS: Array<{ id: string; label: string; summary: string; templat
 ];
 
 const CONFIG_STORAGE_KEY = "reqops:jira-api-test:config";
+
+/** Auto-growing textarea that NEVER shows an inner scrollbar. */
+function AutoTextarea({
+  value,
+  onChange,
+  className,
+  placeholder,
+  minHeight = 52
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  className: string;
+  placeholder?: string;
+  minHeight?: number;
+}) {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(el.scrollHeight, minHeight)}px`;
+  }, [value, minHeight]);
+
+  return (
+    <textarea
+      ref={ref}
+      className={className}
+      value={value}
+      placeholder={placeholder}
+      rows={1}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}
 
 function splitBullets(text: string): string[] {
   return String(text || "")
@@ -159,28 +194,28 @@ function buildRichHtml(t: SemesTemplate, includeTable: boolean): string {
   const ul = (text: string) => {
     const items = splitBullets(text);
     if (!items.length) return "<p>-</p>";
-    return `<ul style="margin:4px 0 10px;padding-left:22px;">${items
-      .map((i) => `<li style="margin:2px 0;">${escapeHtml(i)}</li>`)
+    return `<ul style="margin:6px 0 14px;padding-left:22px;line-height:1.7;">${items
+      .map((i) => `<li style="margin:3px 0;">${escapeHtml(i)}</li>`)
       .join("")}</ul>`;
   };
 
   const tableHtml =
     includeTable && t.changeTable.length
-      ? `<table style="border-collapse:collapse;width:100%;margin-top:8px;">
+      ? `<table style="border-collapse:collapse;width:100%;margin-top:12px;font-size:13.5px;">
           <thead>
             <tr>
-              <th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:6px 10px;text-align:left;">항목</th>
-              <th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:6px 10px;text-align:left;">변경 전 (AS-IS)</th>
-              <th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:6px 10px;text-align:left;">변경 후 (TO-BE)</th>
+              <th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:9px 12px;text-align:left;width:24%;">항목</th>
+              <th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:9px 12px;text-align:left;width:38%;">변경 전 (AS-IS)</th>
+              <th style="border:1px solid #cbd5e1;background:#f1f5f9;padding:9px 12px;text-align:left;width:38%;">변경 후 (TO-BE)</th>
             </tr>
           </thead>
           <tbody>
             ${t.changeTable
               .map(
                 (r) => `<tr>
-                  <td style="border:1px solid #cbd5e1;padding:6px 10px;font-weight:700;">${escapeHtml(r.item)}</td>
-                  <td style="border:1px solid #cbd5e1;padding:6px 10px;">${escapeHtml(r.before)}</td>
-                  <td style="border:1px solid #cbd5e1;padding:6px 10px;">${escapeHtml(r.after)}</td>
+                  <td style="border:1px solid #cbd5e1;padding:9px 12px;font-weight:700;background:#f8fafc;">${escapeHtml(r.item)}</td>
+                  <td style="border:1px solid #cbd5e1;padding:9px 12px;">${escapeHtml(r.before)}</td>
+                  <td style="border:1px solid #cbd5e1;padding:9px 12px;">${escapeHtml(r.after)}</td>
                 </tr>`
               )
               .join("")}
@@ -189,22 +224,22 @@ function buildRichHtml(t: SemesTemplate, includeTable: boolean): string {
       : "";
 
   return [
-    `<p><strong>&lt;요구사항 접수&gt;</strong></p>`,
-    `<p><strong>1. 현상기록</strong></p>`,
+    `<p style="font-size:15px;color:#0052cc;margin:0 0 8px;"><strong>&lt;요구사항 접수&gt;</strong></p>`,
+    `<p style="margin:6px 0 2px;"><strong>1. 현상기록</strong></p>`,
     ul(t.symptom),
-    `<p><strong>2. 개선 요청사항</strong></p>`,
+    `<p style="margin:6px 0 2px;"><strong>2. 개선 요청사항</strong></p>`,
     ul(t.improvementReq),
-    `<hr />`,
-    `<p><strong>&lt;요구사항 개발&gt;</strong></p>`,
-    `<p><strong>1. 변경 범위 입력</strong></p>`,
+    `<hr style="border:none;border-top:1px solid #e2e8f0;margin:18px 0;" />`,
+    `<p style="font-size:15px;color:#0052cc;margin:0 0 8px;"><strong>&lt;요구사항 개발&gt;</strong></p>`,
+    `<p style="margin:6px 0 2px;"><strong>1. 변경 범위 입력</strong></p>`,
     ul(t.changeScope),
-    `<p><strong>2. 제약 사항 정의</strong></p>`,
+    `<p style="margin:6px 0 2px;"><strong>2. 제약 사항 정의</strong></p>`,
     ul(t.constraintsNote),
-    `<hr />`,
-    `<p><strong>&lt;변경점 설계&gt;</strong></p>`,
-    `<p><strong>1. 변경 전</strong></p>`,
+    `<hr style="border:none;border-top:1px solid #e2e8f0;margin:18px 0;" />`,
+    `<p style="font-size:15px;color:#0052cc;margin:0 0 8px;"><strong>&lt;변경점 설계&gt;</strong></p>`,
+    `<p style="margin:6px 0 2px;"><strong>1. 변경 전</strong></p>`,
     ul(t.beforeState),
-    `<p><strong>2. 변경 후</strong></p>`,
+    `<p style="margin:6px 0 2px;"><strong>2. 변경 후</strong></p>`,
     ul(t.afterState),
     tableHtml
   ].join("");
@@ -246,13 +281,13 @@ function buildCleanPlain(t: SemesTemplate, includeTable: boolean): string {
 }
 
 export default function JiraApiTestPage() {
-  // Step 1: Connection config (persisted in localStorage for convenience)
   const [baseUrl, setBaseUrl] = useState("https://jira.semes.com");
   const [authType, setAuthType] = useState<"pat" | "basic">("pat");
   const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
 
+  const [connOpen, setConnOpen] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [connectedUser, setConnectedUser] = useState<string | null>(null);
   const [projects, setProjects] = useState<JiraProject[]>([]);
@@ -260,19 +295,19 @@ export default function JiraApiTestPage() {
   const [issueTypes, setIssueTypes] = useState<JiraIssueType[]>([]);
   const [issueTypeId, setIssueTypeId] = useState("");
 
-  // Step 2: SEMES 6-item template + comparison table
+  const [activePresetId, setActivePresetId] = useState(DUMMY_PRESETS[0].id);
   const [summary, setSummary] = useState(DUMMY_PRESETS[0].summary);
   const [template, setTemplate] = useState<SemesTemplate>(DUMMY_PRESETS[0].template);
   const [includeTable, setIncludeTable] = useState(true);
   const [viewMode, setViewMode] = useState<"edit" | "preview">("edit");
 
-  // Step 3: Submission results & logs
   const [submitting, setSubmitting] = useState(false);
   const [createdIssue, setCreatedIssue] = useState<{ key: string; browseUrl: string } | null>(null);
   const [createdSubtask, setCreatedSubtask] = useState<{ key: string; browseUrl: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+  const [showLogs, setShowLogs] = useState(false);
 
   const standardTypes = useMemo(() => issueTypes.filter((t) => !t.subtask), [issueTypes]);
   const subtaskTypes = useMemo(() => issueTypes.filter((t) => t.subtask), [issueTypes]);
@@ -300,7 +335,7 @@ export default function JiraApiTestPage() {
         if (parsed.projectKey) setProjectKey(parsed.projectKey);
       }
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, []);
 
@@ -328,7 +363,7 @@ export default function JiraApiTestPage() {
     saveConfig(overrideProjectKey);
 
     try {
-      addLog(`사내 Jira 연결 테스트 요청: ${baseUrl.trim()}`);
+      addLog(`Jira 연결 확인: ${baseUrl.trim()}`);
       const res = await fetch("/api/jira-test/connect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -358,11 +393,10 @@ export default function JiraApiTestPage() {
       setIssueTypes(types);
       const firstStandard = types.find((t) => !t.subtask) || types[0];
       setIssueTypeId(firstStandard?.id || "");
+      setConnOpen(false);
 
-      addLog(
-        `✓ 연결 성공 (${data.user?.displayName}) · 프로젝트 ${loadedProjects.length}개 · '${selectedKey}' 이슈 유형 ${types.length}개 로드됨`
-      );
-      setNotice(`Jira 연결 성공! 이제 아래에서 [Jira에 올리고 바로 열기]를 눌러 서식과 표가 어떻게 올라가는지 바로 확인하세요.`);
+      addLog(`✓ 연결 성공 (${data.user?.displayName}) · 프로젝트 ${loadedProjects.length}개 로드됨`);
+      setNotice(`Jira 연결 완료 (${data.user?.displayName}) — 아래 문서를 검토·수정하고 하단 [Jira에 올리고 바로 열기]를 누르세요.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
@@ -389,7 +423,7 @@ export default function JiraApiTestPage() {
       const wikiDescription =
         mode === "subtask"
           ? [
-              "*<기능 요구사항 (FR) 산출물 테스트>*",
+              "*<기능 요구사항 (FR) 산출물>*",
               `* 상위 개발 이슈: ${createdIssue?.key}`,
               "* 기본 동작: 우선순위(1~99) 오름차순 및 맨해튼 거리 최단 가용 AMR 배정",
               "* 예외 동작: 가용 AMR 0대 시 PENDING 큐 유지 후 1초 주기 재평가",
@@ -421,10 +455,10 @@ export default function JiraApiTestPage() {
 
       addLog(
         mode === "update"
-          ? `기존 이슈(${createdIssue?.key}) 내용 덮어쓰기 업데이트 중...`
+          ? `${createdIssue?.key} 내용 덮어쓰기 업데이트 요청`
           : mode === "subtask"
-            ? `${createdIssue?.key} 하위 산출물(Sub-task) 생성 중...`
-            : `공식 Jira REST API로 새 이슈 생성 중 (${projectKey})...`
+            ? `${createdIssue?.key} 하위 산출물 생성 요청`
+            : `새 Jira 이슈 생성 요청 (${projectKey})`
       );
 
       const res = await fetch("/api/jira-test/issue", {
@@ -440,15 +474,15 @@ export default function JiraApiTestPage() {
       if (mode === "subtask") {
         setCreatedSubtask({ key: data.key, browseUrl: data.browseUrl });
         addLog(`✓ 하위 산출물 생성 완료: ${data.key}`);
-        setNotice(`산출물 하위 작업(${data.key})이 생성되었습니다!`);
+        setNotice(`하위 산출물 ${data.key}가 생성되었습니다.`);
       } else if (mode === "update") {
-        addLog(`✓ ${data.key} 내용 덮어쓰기 업데이트 완료!`);
-        setNotice(`${data.key}의 제목과 본문(표 포함)이 최신 내용으로 업데이트되었습니다.`);
+        addLog(`✓ ${data.key} 내용 덮어쓰기 완료`);
+        setNotice(`${data.key}의 내용이 최신 상태로 업데이트되었습니다.`);
       } else {
         setCreatedIssue({ key: data.key, browseUrl: data.browseUrl });
         setCreatedSubtask(null);
-        addLog(`✓ 진짜 Jira 이슈 생성 완료: ${data.key} → 새 탭으로 엽니다.`);
-        setNotice(`진짜 Jira 이슈 ${data.key}가 생성되었습니다! 새 탭에서 깔끔하게 렌더링된 사내 양식과 표를 확인해 보세요.`);
+        addLog(`✓ Jira 이슈 생성 완료: ${data.key}`);
+        setNotice(`Jira 이슈 ${data.key}가 생성되어 새 탭으로 열렸습니다.`);
       }
 
       if (data.browseUrl) {
@@ -479,15 +513,14 @@ export default function JiraApiTestPage() {
       } else {
         await navigator.clipboard.writeText(plain);
       }
-      addLog("✓ 서식(굵은 제목 · 글머리 · 실제 표)을 Rich HTML 클립보드에 복사했습니다.");
-      setNotice("서식과 표가 복사되었습니다! 열린 Jira 설명칸에서 Ctrl+A → Ctrl+V를 누르면 표까지 그대로 붙습니다.");
+      addLog("✓ 서식(제목 · 글머리 · 표) 클립보드 복사 완료");
+      setNotice("서식과 표가 복사되었습니다. 열린 Jira 설명칸에서 Ctrl+A → Ctrl+V로 붙여넣으세요.");
       const targetUrl = baseUrl.trim();
       if (/^https?:\/\//i.test(targetUrl)) {
         window.open(targetUrl, "_blank", "noopener,noreferrer");
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(`클립보드 복사 실패: ${msg}`);
+      setError(`클립보드 복사 실패: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -509,16 +542,23 @@ export default function JiraApiTestPage() {
     }));
   }
 
+  function removeTableRow(index: number) {
+    setTemplate((prev) => ({
+      ...prev,
+      changeTable: prev.changeTable.filter((_, i) => i !== index)
+    }));
+  }
+
   return (
     <div className={styles.page}>
       <header className={styles.topbar}>
         <div className={styles.brandRow}>
           <span className={styles.mark}>RE</span>
-          <span className={styles.title}>Jira 공식 API · 서식 연동 테스트 (확장프로그램 불필요 · 방안 D)</span>
+          <span className={styles.title}>Jira 개발 이슈 작성 &amp; 연동</span>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div className={styles.topRight}>
           <Link className={styles.backLink} href="/login">
-            ← 시작 화면
+            시작 화면
           </Link>
           <Link className={styles.backLink} href="/dashboard">
             대시보드
@@ -527,186 +567,183 @@ export default function JiraApiTestPage() {
       </header>
 
       <main className={styles.main}>
-        {/* STEP 1: Direct Jira Connection Card (Zero extension, Zero admin wall) */}
-        <section className={styles.card}>
-          <div className={styles.cardHead}>
-            <div className={styles.cardTitle}>
-              <span className={styles.stepBadge}>STEP 1</span>
-              사내 Jira 연결 설정 (1회 입력 · 확장프로그램 불필요)
-            </div>
-            <span className={connectedUser ? styles.statusPillOk : styles.statusPillIdle}>
-              {connectedUser ? `✓ 연결됨 · ${connectedUser}` : "미연결 · 아래에서 바로 테스트"}
-            </span>
-          </div>
-
-          <div className={styles.fieldRow3}>
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="jira-base">
-                사내 Jira 기본 주소 *
-              </label>
-              <input
-                id="jira-base"
-                className={styles.input}
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="예: https://jira.semes.com 또는 https://.../jira"
-              />
+        {/* ── Compact Collapsible Jira Connection Strip ── */}
+        <section className={styles.connBar}>
+          <div className={styles.connSummaryRow}>
+            <div className={styles.connLeft}>
+              <span className={connectedUser ? styles.dotOk : styles.dotIdle} />
+              <span className={styles.connTitle}>
+                {connectedUser ? `Jira 연결됨 · ${connectedUser}` : "Jira 연결 필요"}
+              </span>
+              <span className={styles.connMeta}>{baseUrl}</span>
             </div>
 
-            <div className={styles.field}>
-              <label className={styles.label}>인증 방식</label>
-              <div className={styles.segRow} style={{ width: "100%" }}>
-                <button
-                  type="button"
-                  style={{ flex: 1 }}
-                  className={`${styles.segBtn} ${authType === "pat" ? styles.segBtnActive : ""}`}
-                  onClick={() => setAuthType("pat")}
-                >
-                  PAT 토큰 (권장)
-                </button>
-                <button
-                  type="button"
-                  style={{ flex: 1 }}
-                  className={`${styles.segBtn} ${authType === "basic" ? styles.segBtnActive : ""}`}
-                  onClick={() => setAuthType("basic")}
-                >
-                  ID / 비밀번호
-                </button>
-              </div>
-            </div>
-
-            <div className={styles.field} style={{ display: "flex", alignItems: "flex-end" }}>
+            <div className={styles.connInlineSelects}>
+              {projects.length > 0 && (
+                <>
+                  <label className={styles.inlineSelectWrap}>
+                    프로젝트
+                    <select
+                      className={styles.inlineSelect}
+                      value={projectKey}
+                      onChange={(e) => handleProjectChange(e.target.value)}
+                    >
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.key}>
+                          [{p.key}] {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className={styles.inlineSelectWrap}>
+                    유형
+                    <select
+                      className={styles.inlineSelect}
+                      value={issueTypeId}
+                      onChange={(e) => setIssueTypeId(e.target.value)}
+                    >
+                      {(standardTypes.length ? standardTypes : issueTypes).map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
               <button
                 type="button"
-                className={styles.btnPrimary}
-                style={{ width: "100%" }}
-                disabled={connecting}
-                onClick={() => testConnection()}
+                className={styles.btnGhost}
+                onClick={() => setConnOpen((v) => !v)}
               >
-                {connecting ? "연결 확인 중..." : "연결 테스트 & 프로젝트 불러오기"}
+                {connOpen ? "설정 접기 ▲" : "연결 설정 ▼"}
               </button>
             </div>
           </div>
 
-          {authType === "pat" ? (
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="jira-pat">
-                Personal Access Token (PAT) *
-              </label>
-              <input
-                id="jira-pat"
-                type="password"
-                className={styles.input}
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder="사내 Jira 우상단 프로필 → 개인 액세스 토큰(Personal Access Tokens)에서 발급한 토큰 붙여넣기"
-              />
-            </div>
-          ) : (
-            <div className={styles.fieldRow}>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="jira-user">
-                  Jira 아이디 / 사번 *
+          {connOpen && (
+            <div className={authType === "pat" ? styles.connForm : styles.connFormBasic}>
+              <div>
+                <label className={styles.fieldLabel} htmlFor="jira-base">
+                  사내 Jira 주소
                 </label>
                 <input
-                  id="jira-user"
+                  id="jira-base"
                   className={styles.input}
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="사내 Jira 로그인 아이디"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://jira.semes.com"
                 />
               </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="jira-pass">
-                  비밀번호 *
-                </label>
-                <input
-                  id="jira-pass"
-                  type="password"
-                  className={styles.input}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </div>
-            </div>
-          )}
 
-          {projects.length > 0 && (
-            <div className={styles.fieldRow} style={{ marginTop: 8 }}>
-              <div className={styles.field} style={{ marginBottom: 0 }}>
-                <label className={styles.label} htmlFor="jira-proj-sel">
-                  대상 Jira 프로젝트 (자동 조회됨)
-                </label>
-                <select
-                  id="jira-proj-sel"
-                  className={styles.select}
-                  value={projectKey}
-                  onChange={(e) => handleProjectChange(e.target.value)}
-                >
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.key}>
-                      [{p.key}] {p.name}
-                    </option>
-                  ))}
-                </select>
+              <div>
+                <label className={styles.fieldLabel}>인증 방식</label>
+                <div className={styles.segRow} style={{ width: "100%" }}>
+                  <button
+                    type="button"
+                    style={{ flex: 1 }}
+                    className={`${styles.segBtn} ${authType === "pat" ? styles.segBtnActive : ""}`}
+                    onClick={() => setAuthType("pat")}
+                  >
+                    PAT 토큰
+                  </button>
+                  <button
+                    type="button"
+                    style={{ flex: 1 }}
+                    className={`${styles.segBtn} ${authType === "basic" ? styles.segBtnActive : ""}`}
+                    onClick={() => setAuthType("basic")}
+                  >
+                    ID / PW
+                  </button>
+                </div>
               </div>
-              <div className={styles.field} style={{ marginBottom: 0 }}>
-                <label className={styles.label} htmlFor="jira-type-sel">
-                  이슈 유형 (자동 조회됨 · 숫자 ID 입력 불필요)
-                </label>
-                <select
-                  id="jira-type-sel"
-                  className={styles.select}
-                  value={issueTypeId}
-                  onChange={(e) => setIssueTypeId(e.target.value)}
-                >
-                  {(standardTypes.length ? standardTypes : issueTypes).map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} (ID: {t.id})
-                    </option>
-                  ))}
-                </select>
-              </div>
+
+              {authType === "pat" ? (
+                <div>
+                  <label className={styles.fieldLabel} htmlFor="jira-pat">
+                    Personal Access Token (프로필 → 개인 액세스 토큰)
+                  </label>
+                  <input
+                    id="jira-pat"
+                    type="password"
+                    className={styles.input}
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                    placeholder="발급받은 PAT 토큰 입력"
+                  />
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className={styles.fieldLabel} htmlFor="jira-user">
+                      아이디 / 사번
+                    </label>
+                    <input
+                      id="jira-user"
+                      className={styles.input}
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className={styles.fieldLabel} htmlFor="jira-pass">
+                      비밀번호
+                    </label>
+                    <input
+                      id="jira-pass"
+                      type="password"
+                      className={styles.input}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+
+              <button
+                type="button"
+                className={styles.btnPrimary}
+                disabled={connecting}
+                onClick={() => testConnection()}
+              >
+                {connecting ? "확인 중..." : "연결 테스트"}
+              </button>
             </div>
           )}
         </section>
 
-        <div className={styles.grid}>
-          {/* STEP 2: SEMES 6-item Spec Editor + Live Preview */}
-          <section className={styles.card}>
-            <div className={styles.cardHead}>
-              <div className={styles.cardTitle}>
-                <span className={styles.stepBadge}>STEP 2</span>
-                사내 6항목 템플릿 + 변경 전/후 표 편집
-              </div>
-              <div className={styles.segRow}>
-                <button
-                  type="button"
-                  className={`${styles.segBtn} ${viewMode === "edit" ? styles.segBtnActive : ""}`}
-                  onClick={() => setViewMode("edit")}
-                >
-                  항목별 입력
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.segBtn} ${viewMode === "preview" ? styles.segBtnActive : ""}`}
-                  onClick={() => setViewMode("preview")}
-                >
-                  Jira 렌더링 미리보기
-                </button>
-              </div>
-            </div>
+        {error && <div className={styles.alertErr}>{error}</div>}
+        {notice && (
+          <div className={styles.alertOk}>
+            <span>{notice}</span>
+            {createdIssue && (
+              <a
+                className={styles.alertLink}
+                href={createdIssue.browseUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {createdIssue.key} 열기 ↗
+              </a>
+            )}
+          </div>
+        )}
 
-            <div className={styles.presetRow}>
+        {/* ── Full-Width Clean Document Canvas (NO inner box scrollbars!) ── */}
+        <article className={styles.docSheet}>
+          <div className={styles.docToolbar}>
+            <div className={styles.presetGroup}>
+              <span className={styles.presetLabel}>예시 불러오기</span>
               {DUMMY_PRESETS.map((p) => (
                 <button
                   key={p.id}
                   type="button"
-                  className={styles.presetBtn}
+                  className={`${styles.presetChip} ${activePresetId === p.id ? styles.presetChipActive : ""}`}
                   onClick={() => {
+                    setActivePresetId(p.id);
                     setSummary(p.summary);
                     setTemplate(p.template);
-                    addLog(`'${p.label}' 더미 데이터 적용`);
+                    addLog(`'${p.label}' 예시 적용`);
                   }}
                 >
                   {p.label}
@@ -714,264 +751,313 @@ export default function JiraApiTestPage() {
               ))}
             </div>
 
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="issue-summary">
-                이슈 제목 (Summary) *
-              </label>
-              <input
-                id="issue-summary"
-                className={styles.input}
-                style={{ fontWeight: 700 }}
-                value={summary}
-                onChange={(e) => setSummary(e.target.value)}
-              />
+            <div className={styles.segRow}>
+              <button
+                type="button"
+                className={`${styles.segBtn} ${viewMode === "edit" ? styles.segBtnActive : ""}`}
+                onClick={() => setViewMode("edit")}
+              >
+                편집 모드
+              </button>
+              <button
+                type="button"
+                className={`${styles.segBtn} ${viewMode === "preview" ? styles.segBtnActive : ""}`}
+                onClick={() => setViewMode("preview")}
+              >
+                Jira 미리보기
+              </button>
             </div>
+          </div>
 
-            {viewMode === "edit" ? (
-              <>
-                <div className={styles.sectionDivider}>&lt;요구사항 접수&gt;</div>
-                <div className={styles.fieldRow}>
-                  <div className={styles.field}>
-                    <label className={styles.label}>1. 현상기록</label>
-                    <textarea
-                      className={styles.textarea}
-                      rows={3}
-                      value={template.symptom}
-                      onChange={(e) => updateField("symptom", e.target.value)}
-                    />
-                  </div>
-                  <div className={styles.field}>
-                    <label className={styles.label}>2. 개선 요청사항</label>
-                    <textarea
-                      className={styles.textarea}
-                      rows={3}
-                      value={template.improvementReq}
-                      onChange={(e) => updateField("improvementReq", e.target.value)}
-                    />
-                  </div>
+          {viewMode === "edit" ? (
+            <div className={styles.docBody}>
+              {/* Document Title (Summary) */}
+              <div className={styles.titleBlock}>
+                <div className={styles.titleKicker}>이슈 제목 (SUMMARY)</div>
+                <input
+                  className={styles.summaryInput}
+                  value={summary}
+                  onChange={(e) => setSummary(e.target.value)}
+                  placeholder="이슈 제목을 입력하세요"
+                />
+              </div>
+
+              {/* Section 1: <요구사항 접수> */}
+              <section className={styles.docSection}>
+                <div className={styles.sectionHeader}>
+                  <span className={styles.sectionTag}>&lt;요구사항 접수&gt;</span>
+                  <span className={styles.sectionLine} />
                 </div>
 
-                <div className={styles.sectionDivider}>&lt;요구사항 개발&gt;</div>
-                <div className={styles.fieldRow}>
-                  <div className={styles.field}>
-                    <label className={styles.label}>1. 변경 범위 입력</label>
-                    <textarea
-                      className={styles.textarea}
-                      rows={3}
-                      value={template.changeScope}
-                      onChange={(e) => updateField("changeScope", e.target.value)}
-                    />
+                <div className={styles.itemBlock}>
+                  <div className={styles.itemTitle}>
+                    <span>1. 현상기록</span>
+                    <span className={styles.itemHint}>줄바꿈마다 불릿 항목으로 자동 정리됩니다</span>
                   </div>
-                  <div className={styles.field}>
-                    <label className={styles.label}>2. 제약 사항 정의</label>
-                    <textarea
-                      className={styles.textarea}
-                      rows={3}
-                      value={template.constraintsNote}
-                      onChange={(e) => updateField("constraintsNote", e.target.value)}
-                    />
-                  </div>
+                  <AutoTextarea
+                    className={styles.autoTextarea}
+                    value={template.symptom}
+                    onChange={(v) => updateField("symptom", v)}
+                  />
                 </div>
 
-                <div className={styles.sectionDivider}>&lt;변경점 설계&gt;</div>
-                <div className={styles.fieldRow}>
-                  <div className={styles.field}>
-                    <label className={styles.label}>1. 변경 전</label>
-                    <textarea
-                      className={styles.textarea}
-                      rows={3}
-                      value={template.beforeState}
-                      onChange={(e) => updateField("beforeState", e.target.value)}
-                    />
+                <div className={styles.itemBlock}>
+                  <div className={styles.itemTitle}>
+                    <span>2. 개선 요청사항</span>
                   </div>
-                  <div className={styles.field}>
-                    <label className={styles.label}>2. 변경 후</label>
-                    <textarea
-                      className={styles.textarea}
-                      rows={3}
-                      value={template.afterState}
-                      onChange={(e) => updateField("afterState", e.target.value)}
-                    />
-                  </div>
+                  <AutoTextarea
+                    className={styles.autoTextarea}
+                    value={template.improvementReq}
+                    onChange={(v) => updateField("improvementReq", v)}
+                  />
+                </div>
+              </section>
+
+              {/* Section 2: <요구사항 개발> */}
+              <section className={styles.docSection}>
+                <div className={styles.sectionHeader}>
+                  <span className={styles.sectionTag}>&lt;요구사항 개발&gt;</span>
+                  <span className={styles.sectionLine} />
                 </div>
 
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    marginTop: 8
-                  }}
-                >
-                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700 }}>
-                    <input
-                      type="checkbox"
-                      checked={includeTable}
-                      onChange={(e) => setIncludeTable(e.target.checked)}
-                    />
-                    변경 전/후 비교 표 포함 (Jira에서 실제 표로 렌더링됨)
-                  </label>
+                <div className={styles.itemBlock}>
+                  <div className={styles.itemTitle}>
+                    <span>1. 변경 범위 입력</span>
+                  </div>
+                  <AutoTextarea
+                    className={styles.autoTextarea}
+                    value={template.changeScope}
+                    onChange={(v) => updateField("changeScope", v)}
+                  />
+                </div>
+
+                <div className={styles.itemBlock}>
+                  <div className={styles.itemTitle}>
+                    <span>2. 제약 사항 정의</span>
+                  </div>
+                  <AutoTextarea
+                    className={styles.autoTextarea}
+                    value={template.constraintsNote}
+                    onChange={(v) => updateField("constraintsNote", v)}
+                  />
+                </div>
+              </section>
+
+              {/* Section 3: <변경점 설계> */}
+              <section className={styles.docSection}>
+                <div className={styles.sectionHeader}>
+                  <span className={styles.sectionTag}>&lt;변경점 설계&gt;</span>
+                  <span className={styles.sectionLine} />
+                </div>
+
+                <div className={styles.itemBlock}>
+                  <div className={styles.itemTitle}>
+                    <span>1. 변경 전 (AS-IS)</span>
+                  </div>
+                  <AutoTextarea
+                    className={styles.autoTextarea}
+                    value={template.beforeState}
+                    onChange={(v) => updateField("beforeState", v)}
+                  />
+                </div>
+
+                <div className={styles.itemBlock}>
+                  <div className={styles.itemTitle}>
+                    <span>2. 변경 후 (TO-BE)</span>
+                  </div>
+                  <AutoTextarea
+                    className={styles.autoTextarea}
+                    value={template.afterState}
+                    onChange={(v) => updateField("afterState", v)}
+                  />
+                </div>
+
+                {/* Spacious Full-Width Comparison Table */}
+                <div className={styles.tableWrap}>
+                  <div className={styles.tableHeaderBar}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={includeTable}
+                        onChange={(e) => setIncludeTable(e.target.checked)}
+                      />
+                      변경 전/후 비교 표 포함
+                    </label>
+                    {includeTable && (
+                      <button type="button" className={styles.btnSecondary} onClick={addTableRow}>
+                        + 행 추가
+                      </button>
+                    )}
+                  </div>
+
                   {includeTable && (
-                    <button type="button" className={styles.btnSecondary} onClick={addTableRow}>
-                      + 표 행 추가
-                    </button>
+                    <table className={styles.specTable}>
+                      <thead>
+                        <tr>
+                          <th style={{ width: "22%" }}>항목</th>
+                          <th style={{ width: "37%" }}>변경 전 (AS-IS)</th>
+                          <th style={{ width: "37%" }}>변경 후 (TO-BE)</th>
+                          <th style={{ width: "4%" }} />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {template.changeTable.map((row, idx) => (
+                          <tr key={idx}>
+                            <td>
+                              <AutoTextarea
+                                className={styles.cellTextarea}
+                                value={row.item}
+                                minHeight={34}
+                                placeholder="항목명"
+                                onChange={(v) => updateTableRow(idx, "item", v)}
+                              />
+                            </td>
+                            <td>
+                              <AutoTextarea
+                                className={styles.cellTextarea}
+                                value={row.before}
+                                minHeight={34}
+                                placeholder="변경 전 내용"
+                                onChange={(v) => updateTableRow(idx, "before", v)}
+                              />
+                            </td>
+                            <td>
+                              <AutoTextarea
+                                className={styles.cellTextarea}
+                                value={row.after}
+                                minHeight={34}
+                                placeholder="변경 후 내용"
+                                onChange={(v) => updateTableRow(idx, "after", v)}
+                              />
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className={styles.rowDelBtn}
+                                title="행 삭제"
+                                onClick={() => removeTableRow(idx)}
+                              >
+                                ×
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   )}
                 </div>
+              </section>
+            </div>
+          ) : (
+            <div className={styles.previewBody}>
+              <div className={styles.previewTitle}>{summary}</div>
+              <div dangerouslySetInnerHTML={{ __html: buildRichHtml(template, includeTable) }} />
+            </div>
+          )}
+        </article>
 
-                {includeTable && (
-                  <table className={styles.editTable}>
-                    <thead>
-                      <tr>
-                        <th style={{ width: "24%" }}>항목</th>
-                        <th style={{ width: "38%" }}>변경 전 (AS-IS)</th>
-                        <th style={{ width: "38%" }}>변경 후 (TO-BE)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {template.changeTable.map((row, idx) => (
-                        <tr key={idx}>
-                          <td>
-                            <input
-                              value={row.item}
-                              onChange={(e) => updateTableRow(idx, "item", e.target.value)}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              value={row.before}
-                              onChange={(e) => updateTableRow(idx, "before", e.target.value)}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              value={row.after}
-                              onChange={(e) => updateTableRow(idx, "after", e.target.value)}
-                            />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </>
-            ) : (
-              <div
-                className={styles.previewBox}
-                dangerouslySetInnerHTML={{ __html: buildRichHtml(template, includeTable) }}
-              />
-            )}
-
-            {/* Action Bar: Option A (Official REST API) + Option C (Rich HTML Clipboard Fallback) */}
-            <div className={styles.actions}>
-              <button type="button" className={styles.btnSecondary} onClick={copyRichFormatAndOpenJira}>
-                서식(표 포함) 복사 + Jira 열기 (방안 C)
+        {/* ── Collapsible Log Drawer (Hidden by default so zero visual clutter!) ── */}
+        {showLogs && (
+          <section className={styles.logDrawer}>
+            <div className={styles.logDrawerHead}>
+              <span>실행 로그 ({logs.length})</span>
+              <button type="button" className={styles.btnGhost} style={{ color: "#94a3b8" }} onClick={() => setLogs([])}>
+                지우기
               </button>
+            </div>
+            <ul className={styles.logDrawerList}>
+              {logs.length === 0 ? (
+                <li style={{ color: "#64748b" }}>아직 실행 기록이 없습니다.</li>
+              ) : (
+                logs.map((line, i) => <li key={i}>{line}</li>)
+              )}
+            </ul>
+          </section>
+        )}
+      </main>
 
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {!createdIssue ? (
+      {/* ── Sticky Frosted Bottom Action Dock ── */}
+      <footer className={styles.bottomDock}>
+        <div className={styles.bottomDockInner}>
+          <div className={styles.dockLeft}>
+            {createdIssue && (
+              <a
+                className={styles.issueChip}
+                href={createdIssue.browseUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                ✓ {createdIssue.key} 생성됨 · 열기 ↗
+              </a>
+            )}
+            {createdSubtask && (
+              <a
+                className={styles.issueChip}
+                href={createdSubtask.browseUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                ✓ 하위 산출물 {createdSubtask.key} ↗
+              </a>
+            )}
+            <button
+              type="button"
+              className={styles.btnGhost}
+              onClick={() => setShowLogs((v) => !v)}
+            >
+              실행 로그 ({logs.length}) {showLogs ? "▼" : "▲"}
+            </button>
+          </div>
+
+          <div className={styles.dockRight}>
+            <button type="button" className={styles.btnSecondary} onClick={copyRichFormatAndOpenJira}>
+              서식(표 포함) 복사 + Jira 열기
+            </button>
+
+            {!createdIssue ? (
+              <button
+                type="button"
+                className={styles.btnPrimary}
+                disabled={submitting || !connectedUser}
+                onClick={() => submitToJira("create")}
+              >
+                {submitting ? "Jira에 올리는 중..." : "Jira에 올리고 바로 열기 ↗"}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={styles.btnGreen}
+                  disabled={submitting}
+                  onClick={() => submitToJira("update")}
+                >
+                  {submitting ? "업데이트 중..." : `${createdIssue.key} 덮어쓰기 업데이트`}
+                </button>
+                {subtaskTypes.length > 0 && (
                   <button
                     type="button"
                     className={styles.btnPrimary}
-                    disabled={submitting || !connectedUser}
-                    onClick={() => submitToJira("create")}
+                    disabled={submitting}
+                    onClick={() => submitToJira("subtask")}
                   >
-                    {submitting ? "Jira에 올리는 중..." : "Jira에 올리고 바로 열기 (방안 A) ↗"}
+                    하위 산출물(Sub-task) 생성
                   </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className={styles.btnGreen}
-                      disabled={submitting}
-                      onClick={() => submitToJira("update")}
-                    >
-                      {submitting ? "업데이트 중..." : `${createdIssue.key} 내용 덮어쓰기 업데이트`}
-                    </button>
-                    {subtaskTypes.length > 0 && (
-                      <button
-                        type="button"
-                        className={styles.btnPrimary}
-                        disabled={submitting}
-                        onClick={() => submitToJira("subtask")}
-                      >
-                        하위 산출물(Sub-task) 1건 생성
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={styles.btnSecondary}
-                      onClick={() => {
-                        setCreatedIssue(null);
-                        setCreatedSubtask(null);
-                      }}
-                    >
-                      새 이슈로 다시
-                    </button>
-                  </>
                 )}
-              </div>
-            </div>
-          </section>
-
-          {/* Right: Live Results & Logs */}
-          <aside>
-            <section className={styles.card}>
-              <div className={styles.cardHead}>
-                <h2 className={styles.cardTitle}>실행 결과 &amp; 로그</h2>
-                <button type="button" className={styles.btnSecondary} onClick={() => setLogs([])}>
-                  지우기
+                <button
+                  type="button"
+                  className={styles.btnGhost}
+                  onClick={() => {
+                    setCreatedIssue(null);
+                    setCreatedSubtask(null);
+                  }}
+                >
+                  새 이슈로
                 </button>
-              </div>
-
-              {error && <div className={styles.errorBox}>{error}</div>}
-              {notice && <div className={styles.toastOk}>{notice}</div>}
-
-              {createdIssue && (
-                <div className={styles.createdBox}>
-                  <div className={styles.createdTitle}>✓ 진짜 Jira 이슈 생성됨: {createdIssue.key}</div>
-                  <div style={{ fontSize: 12.2, color: "#047857", marginTop: 3 }}>
-                    왼쪽 내용을 수정하고 초록색 [덮어쓰기 업데이트]를 누르면 같은 이슈에 바로 반영됩니다.
-                  </div>
-                  <a
-                    className={styles.createdLink}
-                    href={createdIssue.browseUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {createdIssue.key} 진짜 Jira에서 열기 ↗
-                  </a>
-                </div>
-              )}
-
-              {createdSubtask && (
-                <div className={styles.createdBox}>
-                  <div className={styles.createdTitle}>✓ 하위 산출물 생성됨: {createdSubtask.key}</div>
-                  <a
-                    className={styles.createdLink}
-                    href={createdSubtask.browseUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {createdSubtask.key} 진짜 Jira에서 열기 ↗
-                  </a>
-                </div>
-              )}
-
-              <ul className={styles.logList}>
-                {logs.length === 0 ? (
-                  <li className={styles.logEmpty}>
-                    1) 위에서 사내 Jira 주소와 PAT를 넣고 [연결 테스트]를 누르세요.{"\n"}
-                    2) 프로젝트·이슈유형이 자동 로드되면 [Jira에 올리고 바로 열기] 클릭!{"\n"}
-                    3) PAT 없이 테스트하려면 [서식(표 포함) 복사 + Jira 열기]를 눌러 Ctrl+A → Ctrl+V 해보세요.
-                  </li>
-                ) : (
-                  logs.map((line, i) => <li key={i}>{line}</li>)
-                )}
-              </ul>
-            </section>
-          </aside>
+              </>
+            )}
+          </div>
         </div>
-      </main>
+      </footer>
     </div>
   );
 }
