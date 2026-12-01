@@ -379,22 +379,40 @@ export default function IssueSplitPage() {
             </button>
           </div>
 
-          {/* AI 프롬프트로 분할안 재검토. */}
-          <div className="wcard ai-recheck-card" style={{ marginTop: 16, maxWidth: 1000 }}>
+          {/* AI 채팅형 분할안 재검토. */}
+          <div className="wcard ai-recheck-card" style={{ marginTop: 18, maxWidth: 1200 }}>
             <div className="wcb">
               <div className="fieldlab" style={{ marginTop: 0 }}>
-                AI 프롬프트로 재검토 <span style={{ fontWeight: 400, color: "var(--faint)", fontSize: 11.5 }}>· 선택 입력</span>
+                ✦ AI 대화로 개발 이슈 다시 나누기 <span style={{ fontWeight: 400, color: "var(--faint)", fontSize: 11.5 }}>· 원하는 분할 기준을 말하면 바로 재분할합니다</span>
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+                {[
+                  "모듈별(VCS / AMOS / UI)로 나눠줘",
+                  "알람·예외 복구 로직은 별도 이슈로 분리해줘",
+                  "서로 연관된 정책은 묶어서 단순화해줘",
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="btn sm"
+                    style={{ borderRadius: 999, fontSize: 12 }}
+                    disabled={regenerating}
+                    onClick={() => setAiReason(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
               </div>
               <textarea
                 className="reqta"
-                style={{ minHeight: 56 }}
+                style={{ minHeight: 64 }}
                 value={aiReason}
                 onChange={(e) => setAiReason(e.target.value)}
                 placeholder="예: 알람 재할당과 우선순위 통일은 별도 이슈로 나눠줘."
               />
               <div className="wfoot" style={{ paddingTop: 10 }}>
-                <button className="btn sm" onClick={onRegenerate} disabled={regenerating}>
-                  {regenerating ? "AI가 다시 검토 중이에요…" : "AI 재검토"}
+                <button className="btn prim sm" onClick={onRegenerate} disabled={regenerating}>
+                  {regenerating ? "AI가 다시 분할 중이에요…" : "AI 재분할 실행"}
                 </button>
               </div>
               {regenError && (
@@ -406,11 +424,11 @@ export default function IssueSplitPage() {
           </div>
 
           {confirmError && (
-            <p className="lmsg err" style={{ marginTop: 16, maxWidth: 1000 }}>
+            <p className="lmsg err" style={{ marginTop: 16, maxWidth: 1200 }}>
               {confirmError}
             </p>
           )}
-          <div className="wfoot" style={{ marginTop: 16, maxWidth: 1000 }}>
+          <div className="wfoot" style={{ marginTop: 16, maxWidth: 1200 }}>
             <button className="btn prim" onClick={onConfirm} disabled={confirming}>
               {confirming ? "작업을 시작하는 중…" : "이슈 확정 및 산출물 4종 자동 생성"}
             </button>

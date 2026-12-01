@@ -1,44 +1,388 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { deleteJiraTarget, listJiraTargets, saveJiraTarget, type JiraTarget } from "../lib/api";
+import { useEffect, useState } from "react";
+import { listJiraTargets, saveJiraTarget, type JiraTarget } from "../lib/api";
+import {
+  clearProjectJiraConfig,
+  loadProjectJiraConfig,
+  saveProjectJiraConfig,
+  type JiraIssueTypeOption,
+  type JiraProjectOption,
+  type ProjectJiraConfig,
+} from "../lib/jiraConfig";
+import styles from "./JiraProjectsCard.module.css";
 
-type Draft = { id: number | null; baseUrl: string; jiraProjectKey: string; displayName: string; issueTypeId: string; expectedRevision?: number };
-const empty: Draft = { id: null, baseUrl: "", jiraProjectKey: "", displayName: "", issueTypeId: "" };
-export default function JiraProjectsCard({ projectId, userId, isOwner }: { projectId: number; userId: number; isOwner: boolean }) {
-  const [targets, setTargets] = useState<JiraTarget[]>([]), [draft, setDraft] = useState<Draft | null>(null);
-  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
-  useEffect(() => { let active = true; listJiraTargets(projectId, userId).then(items => { if (active) setTargets(items); }).catch(e => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); }); return () => { active = false; }; }, [projectId, userId]);
-  function start(item?: JiraTarget) { setError(null); setNotice(null); setDraft(item ? { ...item, issueTypeId: item.issueTypeId ?? "", expectedRevision: item.revision } : { ...empty, baseUrl: targets[0]?.baseUrl ?? "" }); }
-  async function save(event: FormEvent) {
-    event.preventDefault(); if (!draft || busy) return;
-    setBusy(true); setError(null); setNotice(null);
+export default function JiraProjectsCard({
+  projectId,
+  userId,
+  isOwner,
+}: {
+  projectId: number;
+  userId: number;
+  isOwner: boolean;
+}) {
+  const [savedConfig, setSavedConfig] = useState<ProjectJiraConfig | null>(null);
+  const [backendTargets, setBackendTargets] = useState<JiraTarget[]>([]);
+
+  const [editing, setEditing] = useState(false);
+  const [baseUrl, setBaseUrl] = useState("https://jira.semes.com");
+  const [authType, setAuthType] = useState<"pat" | "basic">("pat");
+  const [token, setToken] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [connectedUser, setConnectedUser] = useState<string | null>(null);
+  const [projects, setProjects] = useState<JiraProjectOption[]>([]);
+  const [selectedProjectKey, setSelectedProjectKey] = useState("");
+  const [issueTypes, setIssueTypes] = useState<JiraIssueTypeOption[]>([]);
+  const [defaultIssueTypeId, setDefaultIssueTypeId] = useState("");
+
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const local = loadProjectJiraConfig(projectId);
+    if (local) {
+      setSavedConfig(local);
+      setBaseUrl(local.baseUrl);
+      setAuthType(local.authType);
+      setToken(local.token);
+      setUsername(local.username);
+      setPassword(local.password);
+      setSelectedProjectKey(local.projectKey);
+      setIssueTypes(local.issueTypes);
+      setDefaultIssueTypeId(local.defaultIssueTypeId);
+      setConnectedUser(local.connectedUser);
+    } else {
+      setEditing(true);
+    }
+
+    listJiraTargets(projectId, userId)
+      .then((items) => {
+        setBackendTargets(items);
+        if (!local && items[0]?.baseUrl) {
+          setBaseUrl(items[0].baseUrl);
+          setSelectedProjectKey(items[0].jiraProjectKey);
+        }
+      })
+      .catch(() => {});
+  }, [projectId, userId]);
+
+  async function runConnectionTest(overrideProjectKey?: string) {
+    setError(null);
+    setNotice(null);
+    setTesting(true);
     try {
-      const result = await saveJiraTarget(projectId, draft.id, { userId, baseUrl: draft.baseUrl.trim(), jiraProjectKey: draft.jiraProjectKey.trim(), displayName: draft.displayName.trim(), issueTypeId: draft.issueTypeId.trim() || null, expectedRevision: draft.expectedRevision });
-      setTargets(current => draft.id === null ? [...current, result] : current.map(item => item.id === result.id ? result : item));
-      setDraft(null); setNotice("Jira 프로젝트를 저장했습니다.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "등록 정보를 저장하지 못했습니다."); }
-    finally { setBusy(false); }
+      const res = await fetch("/api/jira-test/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          baseUrl: baseUrl.trim(),
+          authType,
+          token,
+          username,
+          password,
+          projectKey: overrideProjectKey ?? selectedProjectKey,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Jira 연결 실패 (HTTP ${res.status})`);
+      }
+
+      const loadedProjects: JiraProjectOption[] = data.projects || [];
+      const pickedKey = data.selectedProjectKey || loadedProjects[0]?.key || "";
+      const loadedTypes: JiraIssueTypeOption[] = data.issueTypes || [];
+      const firstStandard = loadedTypes.find((t) => !t.subtask) || loadedTypes[0];
+
+      setConnectedUser(data.user?.displayName || "Jira 사용자");
+      setProjects(loadedProjects);
+      setSelectedProjectKey(pickedKey);
+      setIssueTypes(loadedTypes);
+      setDefaultIssueTypeId(firstStandard?.id || "");
+      setNotice(
+        `연결 성공 (${data.user?.displayName}) — 아래에서 이 프로젝트와 연결할 사내 Jira 프로젝트를 선택한 뒤 [연결 저장]을 누르세요.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTesting(false);
+    }
   }
-  async function remove(item: JiraTarget) {
-    if (busy || !window.confirm(`${item.displayName}의 등록 정보를 삭제할까요? Jira 프로젝트와 이슈는 삭제되지 않습니다.`)) return;
-    setBusy(true); setError(null); setNotice(null);
-    try { await deleteJiraTarget(projectId, item.id, userId); setTargets(current => current.filter(target => target.id !== item.id)); if (draft?.id === item.id) setDraft(null); setNotice("등록 정보를 삭제했습니다."); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "삭제하지 못했습니다."); }
-    finally { setBusy(false); }
+
+  async function handleSaveConnection() {
+    if (!selectedProjectKey) {
+      setError("먼저 [연결 테스트]를 눌러 사내 Jira 프로젝트를 선택해 주세요.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+
+    const pickedProject = projects.find((p) => p.key === selectedProjectKey);
+    const config: ProjectJiraConfig = {
+      baseUrl: baseUrl.trim().replace(/\/+$/, ""),
+      authType,
+      token,
+      username,
+      password,
+      projectKey: selectedProjectKey,
+      projectName: pickedProject?.name || selectedProjectKey,
+      defaultIssueTypeId: defaultIssueTypeId || issueTypes[0]?.id || "",
+      issueTypes,
+      connectedUser: connectedUser || "Jira 사용자",
+      updatedAt: new Date().toISOString(),
+    };
+
+    saveProjectJiraConfig(projectId, config);
+    setSavedConfig(config);
+    setEditing(false);
+
+    // Best-effort sync with backend PROJECT_JIRA_TARGETS table if owner
+    if (isOwner) {
+      try {
+        const existing = backendTargets.find((t) => t.jiraProjectKey === config.projectKey);
+        const synced = await saveJiraTarget(projectId, existing?.id ?? null, {
+          userId,
+          baseUrl: config.baseUrl,
+          jiraProjectKey: config.projectKey,
+          displayName: config.projectName,
+          issueTypeId: config.defaultIssueTypeId || null,
+          expectedRevision: existing?.revision,
+        });
+        setBackendTargets((prev) =>
+          existing ? prev.map((t) => (t.id === synced.id ? synced : t)) : [...prev, synced]
+        );
+      } catch {
+        // Keep local connection working smoothly even if backend target update fails
+      }
+    }
+
+    setNotice(
+      `[${config.projectKey}] ${config.projectName} 연결이 저장되었습니다. 이제 모든 산출물 화면에서 이슈 유형만 고르고 바로 Jira에 올릴 수 있습니다.`
+    );
+    setSaving(false);
   }
-  return <section className="setcard jira-project-settings" aria-labelledby="jira-project-heading">
-    <div className="jira-settings-heading"><div><h2 id="jira-project-heading">Jira 프로젝트</h2><p>이 ReqOps 프로젝트에서 사용할 Jira 프로젝트를 여러 개 등록합니다.</p></div>{isOwner && <button className="btn prim sm" disabled={busy || loading || Boolean(draft)} onClick={() => start()}>프로젝트 추가</button>}</div>
-    {loading && <p role="status">등록 정보를 불러오는 중…</p>}
-    {error && <p className="lmsg err" role="alert">{error}</p>}{notice && <p className="lmsg" role="status">{notice}</p>}
-    {!loading && !targets.length && !draft && <p className="jira-settings-empty">등록한 Jira 프로젝트가 없습니다.{isOwner ? " 프로젝트 추가를 눌러 등록해주세요." : " 프로젝트 소유자가 등록할 수 있습니다."}</p>}
-    <div className="jira-target-list">{targets.map(item => <article className="jira-target-card" key={item.id}><div><b>{item.displayName}</b><span className="jira-project-key">{item.jiraProjectKey}</span><p>{item.baseUrl}</p><small>등록됨 · {item.issueTypeId ? `이슈 유형 ID ${item.issueTypeId}` : "이슈 유형 미설정"}</small></div><div className="jira-target-actions"><a className="btn sm" href={`${item.baseUrl}/projects/${encodeURIComponent(item.jiraProjectKey)}`} target="_blank" rel="noopener noreferrer">Jira 프로젝트 열기 ↗</a>{isOwner && <><button className="btn sm" disabled={busy || Boolean(draft)} onClick={() => start(item)}>수정</button><button className="btn sm" disabled={busy} onClick={() => remove(item)}>삭제</button></>}</div></article>)}</div>
-    {draft && <form className="jira-target-form" onSubmit={save}><h3>{draft.id === null ? "Jira 프로젝트 등록" : "등록 정보 수정"}</h3><fieldset disabled={busy}>
-      <label>Jira 기본 주소<input required type="url" maxLength={512} value={draft.baseUrl} placeholder="http://jira.example.com:18080" onChange={e => setDraft({ ...draft, baseUrl: e.target.value })} /><small>http:// 또는 https://를 포함해 입력합니다. /jira 같은 기본 경로가 있다면 함께 입력해주세요.</small></label>
-      <label>프로젝트 키<input required maxLength={100} pattern="[A-Za-z][A-Za-z0-9_]*" value={draft.jiraProjectKey} placeholder="예: AMR" onChange={e => setDraft({ ...draft, jiraProjectKey: e.target.value.toUpperCase() })} /><small>Jira 이슈 번호에서 숫자 앞에 오는 값입니다. 예: AMR-123 → AMR</small></label>
-      <label>표시 이름<input required maxLength={200} value={draft.displayName} placeholder="예: AMR 제어 개발" onChange={e => setDraft({ ...draft, displayName: e.target.value })} /></label>
-      <label>이슈 유형 ID <span className="jira-optional">선택</span><input inputMode="numeric" pattern="[0-9]*" maxLength={40} value={draft.issueTypeId} placeholder="예: 10001" onChange={e => setDraft({ ...draft, issueTypeId: e.target.value })} /><small>등록할 때는 비워도 됩니다. 실제 이슈 생성 전에 Jira에서 사용하는 유형 ID를 입력해주세요.</small></label>
-    </fieldset><div className="jira-target-actions"><button type="button" className="btn" disabled={busy} onClick={() => { setDraft(null); setError(null); }}>취소</button><button className="btn prim" disabled={busy}>{busy ? "저장 중…" : "저장"}</button></div></form>}
-    <p className="jira-settings-note">등록 정보를 저장해도 Jira 프로젝트나 이슈가 생성되지는 않습니다. 실제 연결은 이슈를 생성할 때 확인합니다.</p>
-  </section>;
+
+  function handleDisconnect() {
+    clearProjectJiraConfig(projectId);
+    setSavedConfig(null);
+    setConnectedUser(null);
+    setProjects([]);
+    setIssueTypes([]);
+    setEditing(true);
+    setNotice("Jira 연결 설정을 초기화했습니다.");
+  }
+
+  const standardTypes = issueTypes.filter((t) => !t.subtask);
+
+  return (
+    <section className={styles.card} aria-labelledby="jira-project-heading">
+      <div className={styles.header}>
+        <div>
+          <div className={styles.titleRow}>
+            <h2 id="jira-project-heading" className={styles.title}>
+              사내 Jira 프로젝트 연결
+            </h2>
+            <span className={savedConfig ? styles.pillOk : styles.pillIdle}>
+              {savedConfig ? `● 연결됨 · ${savedConfig.projectKey}` : "미연결"}
+            </span>
+          </div>
+          <p className={styles.subtitle}>
+            여기서 사내 Jira 프로젝트를 한 번 연결해 두면, 개발 이슈·산출물 4종 화면에서는 이슈 유형만 선택해 바로 Jira로 올릴 수 있습니다.
+          </p>
+        </div>
+      </div>
+
+      {savedConfig && !editing && (
+        <div className={styles.connectedBox}>
+          <div className={styles.connectedMain}>
+            <div className={styles.connectedTitle}>
+              <span className={styles.keyTag}>{savedConfig.projectKey}</span>
+              <span>{savedConfig.projectName}</span>
+            </div>
+            <div className={styles.connectedMeta}>
+              {savedConfig.baseUrl} · 인증 계정: {savedConfig.connectedUser} · 사용 가능 이슈 유형{" "}
+              {savedConfig.issueTypes.length}종
+            </div>
+          </div>
+          <div className={styles.actions}>
+            <a
+              className={styles.btnSecondary}
+              href={`${savedConfig.baseUrl}/projects/${encodeURIComponent(savedConfig.projectKey)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Jira 프로젝트 열기 ↗
+            </a>
+            <button type="button" className={styles.btnSecondary} onClick={() => setEditing(true)}>
+              연결 변경
+            </button>
+            <button type="button" className={styles.btnSecondary} onClick={handleDisconnect}>
+              연결 해제
+            </button>
+          </div>
+        </div>
+      )}
+
+      {editing && (
+        <>
+          <div className={authType === "pat" ? styles.formGrid : styles.formGridBasic}>
+            <div>
+              <label className={styles.label} htmlFor="set-jira-url">
+                사내 Jira 주소 (Base URL)
+              </label>
+              <input
+                id="set-jira-url"
+                className={styles.input}
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="https://jira.semes.com"
+              />
+            </div>
+
+            <div>
+              <label className={styles.label}>인증 방식</label>
+              <div className={styles.seg}>
+                <button
+                  type="button"
+                  className={`${styles.segBtn} ${authType === "pat" ? styles.segBtnActive : ""}`}
+                  onClick={() => setAuthType("pat")}
+                >
+                  PAT 토큰
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.segBtn} ${authType === "basic" ? styles.segBtnActive : ""}`}
+                  onClick={() => setAuthType("basic")}
+                >
+                  ID / PW
+                </button>
+              </div>
+            </div>
+
+            {authType === "pat" ? (
+              <div>
+                <label className={styles.label} htmlFor="set-jira-pat">
+                  Personal Access Token (프로필 → 개인 액세스 토큰)
+                </label>
+                <input
+                  id="set-jira-pat"
+                  type="password"
+                  className={styles.input}
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder="사내 Jira에서 발급한 PAT 토큰"
+                />
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className={styles.label} htmlFor="set-jira-user">
+                    아이디 / 사번
+                  </label>
+                  <input
+                    id="set-jira-user"
+                    className={styles.input}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className={styles.label} htmlFor="set-jira-pass">
+                    비밀번호
+                  </label>
+                  <input
+                    id="set-jira-pass"
+                    type="password"
+                    className={styles.input}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+
+            <button
+              type="button"
+              className={styles.btnPrimary}
+              disabled={testing}
+              onClick={() => runConnectionTest()}
+            >
+              {testing ? "연결 확인 중..." : "연결 테스트 & 프로젝트 조회"}
+            </button>
+          </div>
+
+          {projects.length > 0 && (
+            <div className={styles.projectRow}>
+              <div>
+                <label className={styles.label} htmlFor="set-jira-proj">
+                  연결할 사내 Jira 프로젝트 선택
+                </label>
+                <select
+                  id="set-jira-proj"
+                  className={styles.select}
+                  value={selectedProjectKey}
+                  onChange={(e) => {
+                    const nextKey = e.target.value;
+                    setSelectedProjectKey(nextKey);
+                    runConnectionTest(nextKey);
+                  }}
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.key}>
+                      [{p.key}] {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className={styles.label} htmlFor="set-jira-type">
+                  기본 이슈 유형 (산출물 화면에서 변경 가능)
+                </label>
+                <select
+                  id="set-jira-type"
+                  className={styles.select}
+                  value={defaultIssueTypeId}
+                  onChange={(e) => setDefaultIssueTypeId(e.target.value)}
+                >
+                  {(standardTypes.length ? standardTypes : issueTypes).map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className={styles.actions}>
+                {savedConfig && (
+                  <button type="button" className={styles.btnSecondary} onClick={() => setEditing(false)}>
+                    취소
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={styles.btnGreen}
+                  disabled={saving}
+                  onClick={handleSaveConnection}
+                >
+                  {saving ? "저장 중..." : "이 프로젝트에 연결 저장"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <p className={styles.hint}>
+            PAT 발급 위치: 사내 Jira 우상단 프로필 → <strong>개인 액세스 토큰(Personal Access Tokens)</strong> → 토큰 만들기
+          </p>
+        </>
+      )}
+
+      {error && <div className={styles.alertErr}>{error}</div>}
+      {notice && <div className={styles.alertOk}>{notice}</div>}
+    </section>
+  );
 }

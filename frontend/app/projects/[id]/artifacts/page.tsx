@@ -9,6 +9,7 @@ import ReviewIcon from "../../../components/ReviewIcon";
 import { getProject, listProjectJiraLinks, type JiraIssueLink, type ProjectDetail } from "../../../lib/api";
 import { listDeliverables, type DeliverableGroup } from "../../../lib/api/v2";
 import { devId } from "../../../lib/identifiers";
+import { docSlotKey, loadPublishedJiraDocs, type PublishedJiraDoc } from "../../../lib/jiraConfig";
 import { getCurrentUser } from "../../../lib/session";
 import "../../../components/jira/aui-9.12.0.scoped.css";
 import styles from "../../../components/ArtifactsIndex.module.css";
@@ -34,6 +35,7 @@ export default function ArtifactsPage() {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [rows, setRows] = useState<DeliverableGroup[] | null>(null);
   const [jiraLinks, setJiraLinks] = useState<JiraIssueLink[]>([]);
+  const [publishedDocs, setPublishedDocs] = useState<Record<string, PublishedJiraDoc>>({});
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -56,6 +58,7 @@ export default function ArtifactsPage() {
     let active = true;
     const controller = new AbortController();
     setError(null);
+    setPublishedDocs(loadPublishedJiraDocs(projectId));
     Promise.all([
       getProject(projectId, user.id),
       listDeliverables(projectId, user.id, controller.signal),
@@ -87,8 +90,23 @@ export default function ArtifactsPage() {
     for (const link of jiraLinks) {
       if (!map.has(link.devIssueId)) map.set(link.devIssueId, link);
     }
+    for (const group of rows ?? []) {
+      for (const issue of group.issues) {
+        if (map.has(issue.id)) continue;
+        const pub = publishedDocs[docSlotKey(group.requirementId, issue.id, "issue")];
+        if (pub) {
+          map.set(issue.id, {
+            targetId: 0,
+            devIssueId: issue.id,
+            jiraIssueKey: pub.key,
+            url: pub.browseUrl,
+            created: false,
+          });
+        }
+      }
+    }
     return map;
-  }, [jiraLinks]);
+  }, [jiraLinks, rows, publishedDocs]);
 
   const issues = useMemo<IssueRow[]>(
     () =>
