@@ -82,6 +82,20 @@ export function loadPublishedJiraDocs(projectId: number): Record<string, Publish
   }
 }
 
+import { pickDefaultIssueType as rawPickDefaultIssueType } from "./jiraIssueTypeMatch.mjs";
+
+export function pickDefaultIssueType(
+  docType: "issue" | "voc" | "functional" | "nonfunctional" | "detail-design",
+  availableTypes: JiraIssueTypeOption[],
+  defaultIssueTypeId?: string | null,
+  parentIssueKey?: string | null
+): { option: JiraIssueTypeOption | null; matchedByName: boolean } {
+  return rawPickDefaultIssueType(docType, availableTypes, defaultIssueTypeId, parentIssueKey) as {
+    option: JiraIssueTypeOption | null;
+    matchedByName: boolean;
+  };
+}
+
 export function savePublishedJiraDoc(
   projectId: number,
   slot: string,

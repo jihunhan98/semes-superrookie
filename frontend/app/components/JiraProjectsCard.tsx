@@ -5,6 +5,7 @@ import { listJiraTargets, saveJiraTarget, type JiraTarget } from "../lib/api";
 import {
   clearProjectJiraConfig,
   loadProjectJiraConfig,
+  pickDefaultIssueType,
   saveProjectJiraConfig,
   type JiraIssueTypeOption,
   type JiraProjectOption,
@@ -197,34 +198,67 @@ export default function JiraProjectsCard({
       </div>
 
       {savedConfig && !editing && (
-        <div className={styles.connectedBox}>
-          <div className={styles.connectedMain}>
-            <div className={styles.connectedTitle}>
-              <span className={styles.keyTag}>{savedConfig.projectKey}</span>
-              <span>{savedConfig.projectName}</span>
+        <>
+          <div className={styles.connectedBox}>
+            <div className={styles.connectedMain}>
+              <div className={styles.connectedTitle}>
+                <span className={styles.keyTag}>{savedConfig.projectKey}</span>
+                <span>{savedConfig.projectName}</span>
+              </div>
+              <div className={styles.connectedMeta}>
+                {savedConfig.baseUrl} · 인증 계정: {savedConfig.connectedUser} · 사용 가능 이슈 유형{" "}
+                {savedConfig.issueTypes.length}종
+              </div>
             </div>
-            <div className={styles.connectedMeta}>
-              {savedConfig.baseUrl} · 인증 계정: {savedConfig.connectedUser} · 사용 가능 이슈 유형{" "}
-              {savedConfig.issueTypes.length}종
+            <div className={styles.actions}>
+              <a
+                className={styles.btnSecondary}
+                href={`${savedConfig.baseUrl}/projects/${encodeURIComponent(savedConfig.projectKey)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Jira 프로젝트 열기 ↗
+              </a>
+              <button type="button" className={styles.btnSecondary} onClick={() => setEditing(true)}>
+                연결 변경
+              </button>
+              <button type="button" className={styles.btnSecondary} onClick={handleDisconnect}>
+                연결 해제
+              </button>
             </div>
           </div>
-          <div className={styles.actions}>
-            <a
-              className={styles.btnSecondary}
-              href={`${savedConfig.baseUrl}/projects/${encodeURIComponent(savedConfig.projectKey)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Jira 프로젝트 열기 ↗
-            </a>
-            <button type="button" className={styles.btnSecondary} onClick={() => setEditing(true)}>
-              연결 변경
-            </button>
-            <button type="button" className={styles.btnSecondary} onClick={handleDisconnect}>
-              연결 해제
-            </button>
+
+          <div className={styles.mappingBar}>
+            <span className={styles.mappingTitle}>산출물 탭별 자동 기본 이슈 유형</span>
+            <div className={styles.mappingChips}>
+              {(
+                [
+                  { docType: "issue", label: "개발 이슈" },
+                  { docType: "voc", label: "SWVOC" },
+                  { docType: "functional", label: "기능 요구사항" },
+                  { docType: "nonfunctional", label: "비기능 요구사항" },
+                  { docType: "detail-design", label: "상세 설계" },
+                ] as const
+              ).map(({ docType, label }) => {
+                const matched = pickDefaultIssueType(
+                  docType,
+                  savedConfig.issueTypes,
+                  savedConfig.defaultIssueTypeId,
+                  null
+                );
+                return (
+                  <span
+                    key={docType}
+                    className={`${styles.mappingChip} ${matched.matchedByName ? styles.mappingChipOk : styles.mappingChipFallback}`}
+                  >
+                    <strong>{label}</strong> → {matched.option?.name ?? "없음"}
+                    {!matched.matchedByName && docType !== "issue" ? " (전용 유형 없음·기본값)" : ""}
+                  </span>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        </>
       )}
 
       {editing && (

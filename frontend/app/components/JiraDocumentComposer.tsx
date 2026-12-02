@@ -5,6 +5,7 @@ import Link from "next/link";
 import AutoTextarea from "./AutoTextarea";
 import MermaidDiagram from "./MermaidDiagram";
 import {
+  pickDefaultIssueType,
   type ProjectJiraConfig,
   type PublishedJiraDoc,
 } from "../lib/jiraConfig";
@@ -82,18 +83,14 @@ export default function JiraDocumentComposer({
       setIssueTypeId(publishedDoc.issueTypeId);
       return;
     }
-    // If publishing one of the 4 artifacts and the parent Dev Issue is already in Jira,
-    // default to Sub-task if available, otherwise fall back to project's default issue type.
-    if (docType !== "issue" && parentIssueKey) {
-      const sub = availableTypes.find((t) => t.subtask);
-      if (sub) {
-        setIssueTypeId(sub.id);
-        return;
-      }
-    }
-    const def = availableTypes.find((t) => t.id === jiraConfig?.defaultIssueTypeId) ?? availableTypes[0];
-    setIssueTypeId(def?.id ?? "");
-  }, [availableTypes, docType, parentIssueKey, publishedDoc?.issueTypeId, jiraConfig?.defaultIssueTypeId]);
+    const picked = pickDefaultIssueType(
+      docType,
+      availableTypes,
+      jiraConfig?.defaultIssueTypeId,
+      parentIssueKey
+    );
+    setIssueTypeId(picked.option?.id ?? "");
+  }, [availableTypes, docKey, docType, parentIssueKey, publishedDoc?.issueTypeId, jiraConfig?.defaultIssueTypeId]);
 
   const selectedType = availableTypes.find((t) => t.id === issueTypeId);
   const willLinkParent = Boolean(selectedType?.subtask && parentIssueKey);
