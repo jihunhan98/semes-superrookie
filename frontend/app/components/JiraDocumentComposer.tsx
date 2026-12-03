@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import AutoTextarea from "./AutoTextarea";
 import MermaidDiagram from "./MermaidDiagram";
+import Modal from "./Modal";
 import {
   pickDefaultIssueType,
   type ProjectJiraConfig,
@@ -20,6 +21,68 @@ import {
   type ScenarioRow,
 } from "../lib/jiraFormatters";
 import styles from "./JiraDocumentComposer.module.css";
+
+async function copyRichHtmlToClipboard(html: string, plain: string): Promise<"rich" | "plain"> {
+  if (typeof navigator !== "undefined" && navigator.clipboard) {
+    if (typeof ClipboardItem !== "undefined" && typeof navigator.clipboard.write === "function") {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([plain], { type: "text/plain" }),
+          }),
+        ]);
+        return "rich";
+      } catch {
+        // Fall through to execCommand fallback (required on non-HTTPS internal servers)
+      }
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    // Rich HTML fallback that works on internal HTTP origins
+    const container = document.createElement("div");
+    container.contentEditable = "true";
+    container.style.position = "fixed";
+    container.style.left = "-9999px";
+    container.style.top = "0";
+    container.style.opacity = "0";
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(container);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      const ok = document.execCommand("copy");
+      selection?.removeAllRanges();
+      if (ok) return "rich";
+    } finally {
+      document.body.removeChild(container);
+    }
+
+    // Plain-text fallback
+    const textarea = document.createElement("textarea");
+    textarea.value = plain;
+    textarea.style.position = "fixed";
+    textarea.style.left = "-9999px";
+    document.body.appendChild(textarea);
+    try {
+      textarea.select();
+      const ok = document.execCommand("copy");
+      if (ok) return "plain";
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }
+
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(plain);
+    return "plain";
+  }
+  throw new Error("브라우저 클립보드 복사가 허용되지 않았습니다.");
+}
 
 export default function JiraDocumentComposer({
   projectId,
@@ -50,6 +113,8 @@ export default function JiraDocumentComposer({
 }) {
   const [model, setModel] = useState<EditableDocModel>(() => buildEditableModel(docType, issueTitle, content));
   const [viewMode, setViewMode] = useState<"edit" | "preview">("edit");
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [issueTypeId, setIssueTypeId] = useState<string>("");
   const [aiInstruction, setAiInstruction] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -61,6 +126,7 @@ export default function JiraDocumentComposer({
     setModel(buildEditableModel(docType, issueTitle, content));
     setError(null);
     setNotice(null);
+    setCopied(false);
   }, [docKey]);
 
   const availableTypes = useMemo(() => {
@@ -189,23 +255,20 @@ export default function JiraDocumentComposer({
     }
   }
 
-  async function copyRichAndOpenJira() {
+  async function copyRichFormat(openJira = false) {
     setError(null);
     const html = buildRichHtmlFromModel(model);
     const plain = buildCleanPlainFromModel(model);
     try {
-      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/html": new Blob([html], { type: "text/html" }),
-            "text/plain": new Blob([plain], { type: "text/plain" }),
-          }),
-        ]);
-      } else {
-        await navigator.clipboard.writeText(plain);
-      }
-      setNotice("서식과 표가 복사되었습니다. Jira 설명칸에서 Ctrl+A → Ctrl+V로 붙여넣으세요.");
-      if (jiraConfig?.baseUrl) {
+      const mode = await copyRichHtmlToClipboard(html, plain);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2500);
+      setNotice(
+        mode === "rich"
+          ? "서식과 표가 클립보드에 복사되었습니다. Jira 설명칸에서 Ctrl+A → Ctrl+V로 붙여넣으세요."
+          : "본문 텍스트가 클립보드에 복사되었습니다. Jira 설명칸에 Ctrl+V로 붙여넣으세요."
+      );
+      if (openJira && jiraConfig?.baseUrl) {
         window.open(jiraConfig.baseUrl, "_blank", "noopener,noreferrer");
       }
     } catch (err) {
@@ -674,8 +737,44 @@ export default function JiraDocumentComposer({
         </div>
       ) : (
         <div className={styles.previewBody}>
-          <div className={styles.previewTitle}>{model.summary}</div>
-          <div dangerouslySetInnerHTML={{ __html: buildRichHtmlFromModel(model) }} />
+          <div className={styles.previewMeta}>
+            {jiraConfig && (
+              <span className={styles.previewMetaProject}>
+                [{jiraConfig.projectKey}] {jiraConfig.projectName}
+              </span>
+            )}
+            <span className={styles.previewMetaType}>
+              이슈 유형: {selectedType?.name || publishedDoc?.issueTypeName || "미선택"}
+            </span>
+            {willLinkParent && (
+              <span className={styles.previewMetaParent}>상위 이슈: {parentIssueKey}</span>
+            )}
+            <span className={styles.previewMetaStatus}>
+              {publishedDoc ? `반영됨 · ${publishedDoc.key}` : "Jira 등록 미리보기"}
+            </span>
+          </div>
+          <div className={styles.previewTitle}>{model.summary || issueTitle}</div>
+          <div className={styles.previewContent}>
+            <div dangerouslySetInnerHTML={{ __html: buildRichHtmlFromModel(model) }} />
+            {model.type === "detail-design" &&
+              (model.classDiagram.trim() || model.seqAsIs.trim() || model.seqToBe.trim()) && (
+                <div className={styles.previewDiagrams}>
+                  {model.classDiagram.trim() && (
+                    <MermaidDiagram appearance="jira" code={model.classDiagram} label="Class Diagram" copyable />
+                  )}
+                  {model.seqAsIs.trim() && (
+                    <MermaidDiagram appearance="jira" code={model.seqAsIs} label="Sequence Diagram (AS-IS)" copyable />
+                  )}
+                  {model.seqToBe.trim() && (
+                    <MermaidDiagram appearance="jira" code={model.seqToBe} label="Sequence Diagram (TO-BE)" copyable />
+                  )}
+                </div>
+              )}
+          </div>
+          <details className={styles.previewWikiDetails}>
+            <summary>Jira API로 전송되는 Wiki 마크업 원문 보기</summary>
+            <pre className={styles.previewWikiPre}>{buildJiraWikiFromModel(model)}</pre>
+          </details>
         </div>
       )}
 
@@ -747,14 +846,18 @@ export default function JiraDocumentComposer({
             </a>
           ) : (
             <span style={{ fontSize: 12.5, color: "#64748b" }}>
-              직접 수정하거나 AI로 보완한 뒤 Jira에 올릴 수 있습니다.
+              직접 수정하거나 AI로 보완한 뒤 Jira 미리보기·등록을 진행할 수 있습니다.
             </span>
           )}
         </div>
 
         <div className={styles.footerRight}>
-          <button type="button" className={styles.btnSecondary} onClick={copyRichAndOpenJira}>
-            서식(표 포함) 복사 + Jira 열기
+          <button type="button" className={styles.btnSecondary} onClick={() => setPreviewModalOpen(true)}>
+            Jira 미리보기
+          </button>
+
+          <button type="button" className={styles.btnGhost} onClick={() => copyRichFormat(false)}>
+            {copied ? "✓ 서식 복사됨" : "서식(표) 복사"}
           </button>
 
           {!publishedDoc ? (
@@ -788,6 +891,92 @@ export default function JiraDocumentComposer({
           )}
         </div>
       </footer>
+
+      {previewModalOpen && (
+        <Modal
+          title="Jira 등록 미리보기"
+          wide
+          onClose={() => setPreviewModalOpen(false)}
+        >
+          <div className={styles.previewMeta}>
+            {jiraConfig && (
+              <span className={styles.previewMetaProject}>
+                [{jiraConfig.projectKey}] {jiraConfig.projectName}
+              </span>
+            )}
+            <span className={styles.previewMetaType}>
+              이슈 유형: {selectedType?.name || publishedDoc?.issueTypeName || "미선택"}
+            </span>
+            {willLinkParent && (
+              <span className={styles.previewMetaParent}>상위 이슈: {parentIssueKey}</span>
+            )}
+            <span className={styles.previewMetaStatus}>
+              {publishedDoc ? `반영됨 · ${publishedDoc.key}` : "등록 전 미리보기"}
+            </span>
+          </div>
+
+          <div className={styles.previewTitle}>{model.summary || issueTitle}</div>
+
+          <div className={styles.previewContent}>
+            <div dangerouslySetInnerHTML={{ __html: buildRichHtmlFromModel(model) }} />
+            {model.type === "detail-design" &&
+              (model.classDiagram.trim() || model.seqAsIs.trim() || model.seqToBe.trim()) && (
+                <div className={styles.previewDiagrams}>
+                  {model.classDiagram.trim() && (
+                    <MermaidDiagram appearance="jira" code={model.classDiagram} label="Class Diagram" copyable />
+                  )}
+                  {model.seqAsIs.trim() && (
+                    <MermaidDiagram appearance="jira" code={model.seqAsIs} label="Sequence Diagram (AS-IS)" copyable />
+                  )}
+                  {model.seqToBe.trim() && (
+                    <MermaidDiagram appearance="jira" code={model.seqToBe} label="Sequence Diagram (TO-BE)" copyable />
+                  )}
+                </div>
+              )}
+          </div>
+
+          <details className={styles.previewWikiDetails}>
+            <summary>Jira API로 전송되는 Wiki 마크업 원문 보기</summary>
+            <pre className={styles.previewWikiPre}>{buildJiraWikiFromModel(model)}</pre>
+          </details>
+
+          <div className={styles.previewModalFooter}>
+            <button type="button" className={styles.btnGhost} onClick={() => copyRichFormat(false)}>
+              {copied ? "✓ 서식 복사됨" : "서식(표 포함) 복사"}
+            </button>
+            <div className={styles.previewModalActions}>
+              <button type="button" className={styles.btnSecondary} onClick={() => setPreviewModalOpen(false)}>
+                닫기
+              </button>
+              {!publishedDoc ? (
+                <button
+                  type="button"
+                  className={styles.btnPrimary}
+                  disabled={submitting || !jiraConfig || !issueTypeId}
+                  onClick={async () => {
+                    await publishToJira("create");
+                    setPreviewModalOpen(false);
+                  }}
+                >
+                  {submitting ? "Jira에 올리는 중..." : "이대로 Jira에 올리기 ↗"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={styles.btnGreen}
+                  disabled={submitting || !jiraConfig}
+                  onClick={async () => {
+                    await publishToJira("update");
+                    setPreviewModalOpen(false);
+                  }}
+                >
+                  {submitting ? "업데이트 중..." : `${publishedDoc.key} 덮어쓰기 업데이트`}
+                </button>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
     </article>
   );
 }
