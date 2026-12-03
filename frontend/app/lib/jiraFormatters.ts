@@ -353,19 +353,11 @@ export function buildRichHtmlFromModel(m: EditableDocModel): string {
     ].join("");
   }
 
-  // detail-design
-  const codeBlock = (title: string, code: string) =>
-    code.trim()
-      ? `<p style="margin:14px 0 6px;"><strong>${escapeHtml(title)}</strong></p><pre style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:12px 14px;font-family:Consolas,Menlo,monospace;font-size:12.5px;white-space:pre-wrap;overflow-x:auto;">${escapeHtml(code.trim())}</pre>`
-      : "";
-
+  // detail-design (rendered diagrams are displayed and attached as PNG images, not raw Mermaid text)
   return [
     `<p style="font-size:15px;color:#0052cc;margin:0 0 8px;"><strong>&lt;상세 설계 (Detail Design)&gt;</strong></p>`,
     `<p style="margin:6px 0 2px;"><strong>1. 설계 개요</strong></p>`,
     htmlBullets(m.designDescription),
-    codeBlock("2. 클래스 다이어그램 (Mermaid)", m.classDiagram),
-    codeBlock("3. 변경 전 시퀀스 (AS-IS)", m.seqAsIs),
-    codeBlock("4. 변경 후 시퀀스 (TO-BE)", m.seqToBe),
   ].join("");
 }
 

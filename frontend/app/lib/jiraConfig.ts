@@ -1,3 +1,10 @@
+import { pickDefaultIssueType as rawPickDefaultIssueType } from "./jiraIssueTypeMatch.mjs";
+import {
+  DELIVERABLE_SLOTS as RAW_DELIVERABLE_SLOTS,
+  resolveFieldMapping as rawResolveFieldMapping,
+  buildMappedJiraPayload as rawBuildMappedJiraPayload,
+} from "./jiraFieldMapping.mjs";
+
 export type JiraIssueTypeOption = {
   id: string;
   name: string;
@@ -8,6 +15,15 @@ export type JiraProjectOption = {
   id: string;
   key: string;
   name: string;
+};
+
+export type JiraFieldMeta = {
+  id: string;
+  name: string;
+  required: boolean;
+  custom: boolean;
+  schemaType: string;
+  allowedValues?: Array<{ id?: string; name?: string; value?: string }>;
 };
 
 export type ProjectJiraConfig = {
@@ -33,8 +49,18 @@ export type PublishedJiraDoc = {
   updatedAt: string;
 };
 
+export type DeliverableSlotDef = {
+  slot: string;
+  label: string;
+  kind: "text" | "diagram" | "diagram_combined";
+  filename?: string;
+  defaultTarget?: string;
+};
+
 const cfgKey = (projectId: number) => `reqops:jira-project-cfg:${projectId}`;
 const pubKey = (projectId: number) => `reqops:jira-published-docs:${projectId}`;
+const mapKey = (projectId: number, issueTypeId: string) =>
+  `reqops:jira-field-map:${projectId}:${issueTypeId}`;
 
 export function loadProjectJiraConfig(projectId: number): ProjectJiraConfig | null {
   if (typeof window === "undefined") return null;
@@ -67,6 +93,33 @@ export function clearProjectJiraConfig(projectId: number): void {
   }
 }
 
+export function loadFieldMappingOverrides(
+  projectId: number,
+  issueTypeId: string
+): Record<string, string> {
+  if (typeof window === "undefined" || !issueTypeId) return {};
+  try {
+    const raw = window.localStorage.getItem(mapKey(projectId, issueTypeId));
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+export function saveFieldMappingOverrides(
+  projectId: number,
+  issueTypeId: string,
+  overrides: Record<string, string>
+): void {
+  if (typeof window === "undefined" || !issueTypeId) return;
+  try {
+    window.localStorage.setItem(mapKey(projectId, issueTypeId), JSON.stringify(overrides));
+  } catch {
+    // ignore
+  }
+}
+
 export function docSlotKey(requirementId: number, issueId: number, tab: string): string {
   return `${requirementId}:${issueId}:${tab}`;
 }
@@ -82,8 +135,6 @@ export function loadPublishedJiraDocs(projectId: number): Record<string, Publish
   }
 }
 
-import { pickDefaultIssueType as rawPickDefaultIssueType } from "./jiraIssueTypeMatch.mjs";
-
 export function pickDefaultIssueType(
   docType: "issue" | "voc" | "functional" | "nonfunctional" | "detail-design",
   availableTypes: JiraIssueTypeOption[],
@@ -93,6 +144,40 @@ export function pickDefaultIssueType(
   return rawPickDefaultIssueType(docType, availableTypes, defaultIssueTypeId, parentIssueKey) as {
     option: JiraIssueTypeOption | null;
     matchedByName: boolean;
+  };
+}
+
+export const DELIVERABLE_SLOTS = RAW_DELIVERABLE_SLOTS as Record<
+  "issue" | "voc" | "functional" | "nonfunctional" | "detail-design",
+  DeliverableSlotDef[]
+>;
+
+export function resolveFieldMapping(
+  docType: "issue" | "voc" | "functional" | "nonfunctional" | "detail-design",
+  jiraFields: JiraFieldMeta[],
+  overrides?: Record<string, string>
+): Record<string, string> {
+  return rawResolveFieldMapping(docType, jiraFields, overrides) as Record<string, string>;
+}
+
+export function buildMappedJiraPayload(args: {
+  model: unknown;
+  mapping: Record<string, string>;
+  metadata?: {
+    priorityId?: string;
+    labelsText?: string;
+    requiredValues?: Record<string, unknown>;
+  };
+  attachedDiagrams?: Record<string, string>;
+}): {
+  description: string;
+  extraFields: Record<string, unknown>;
+  postAttachmentFields: Record<string, unknown>;
+} {
+  return rawBuildMappedJiraPayload(args) as unknown as {
+    description: string;
+    extraFields: Record<string, unknown>;
+    postAttachmentFields: Record<string, unknown>;
   };
 }
 

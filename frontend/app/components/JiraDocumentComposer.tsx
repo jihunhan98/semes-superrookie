@@ -1,25 +1,31 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import AutoTextarea from "./AutoTextarea";
 import MermaidDiagram from "./MermaidDiagram";
 import Modal from "./Modal";
 import {
+  buildMappedJiraPayload,
+  DELIVERABLE_SLOTS,
+  loadFieldMappingOverrides,
   pickDefaultIssueType,
+  resolveFieldMapping,
+  saveFieldMappingOverrides,
+  type JiraFieldMeta,
   type ProjectJiraConfig,
   type PublishedJiraDoc,
 } from "../lib/jiraConfig";
 import {
   buildCleanPlainFromModel,
   buildEditableModel,
-  buildJiraWikiFromModel,
   buildRichHtmlFromModel,
   type ComparisonRow,
   type ComposerDocType,
   type EditableDocModel,
   type ScenarioRow,
 } from "../lib/jiraFormatters";
+import { renderMermaidToPngBase64 } from "../lib/mermaidToPng";
 import styles from "./JiraDocumentComposer.module.css";
 
 async function copyRichHtmlToClipboard(html: string, plain: string): Promise<"rich" | "plain"> {
@@ -116,10 +122,17 @@ export default function JiraDocumentComposer({
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [issueTypeId, setIssueTypeId] = useState<string>("");
+  const [jiraFields, setJiraFields] = useState<JiraFieldMeta[]>([]);
+  const [fieldsLoading, setFieldsLoading] = useState(false);
+  const [fieldMapOpen, setFieldMapOpen] = useState(false);
+  const [mappingOverrides, setMappingOverrides] = useState<Record<string, string>>({});
+  const [priorityId, setPriorityId] = useState<string>("");
+  const [labelsText, setLabelsText] = useState<string>("");
   const [aiInstruction, setAiInstruction] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const fieldCacheRef = useRef<Record<string, JiraFieldMeta[]>>({});
 
   // Reset editable model when switching document tab/issue or after AI regeneration
   useEffect(() => {
@@ -158,8 +171,115 @@ export default function JiraDocumentComposer({
     setIssueTypeId(picked.option?.id ?? "");
   }, [availableTypes, docKey, docType, parentIssueKey, publishedDoc?.issueTypeId, jiraConfig?.defaultIssueTypeId]);
 
+  // Discover live Jira fields (customfield_*, priority, labels, etc.) for the selected Issue Type
+  useEffect(() => {
+    if (!jiraConfig || !issueTypeId) {
+      setJiraFields([]);
+      setMappingOverrides({});
+      return;
+    }
+    setMappingOverrides(loadFieldMappingOverrides(projectId, issueTypeId));
+    const cacheKey = `${jiraConfig.baseUrl}|${jiraConfig.projectKey}|${issueTypeId}|${publishedDoc?.key || ""}`;
+    if (fieldCacheRef.current[cacheKey]) {
+      setJiraFields(fieldCacheRef.current[cacheKey]);
+      return;
+    }
+    let cancelled = false;
+    setFieldsLoading(true);
+    fetch("/api/jira-test/fields", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        baseUrl: jiraConfig.baseUrl,
+        authType: jiraConfig.authType,
+        token: jiraConfig.token,
+        username: jiraConfig.username,
+        password: jiraConfig.password,
+        projectKey: jiraConfig.projectKey,
+        issueTypeId,
+        issueKey: publishedDoc?.key,
+      }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        const loaded: JiraFieldMeta[] = Array.isArray(data?.fields) ? data.fields : [];
+        fieldCacheRef.current[cacheKey] = loaded;
+        setJiraFields(loaded);
+      })
+      .catch(() => {
+        if (!cancelled) setJiraFields([]);
+      })
+      .finally(() => {
+        if (!cancelled) setFieldsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [jiraConfig, issueTypeId, projectId, publishedDoc?.key]);
+
   const selectedType = availableTypes.find((t) => t.id === issueTypeId);
   const willLinkParent = Boolean(selectedType?.subtask && parentIssueKey);
+  const fieldById = useMemo(() => new Map(jiraFields.map((f) => [f.id, f])), [jiraFields]);
+  const customFieldOptions = useMemo(
+    () => jiraFields.filter((f) => f.custom),
+    [jiraFields]
+  );
+  const priorityOptions = useMemo(
+    () => fieldById.get("priority")?.allowedValues ?? [],
+    [fieldById]
+  );
+  const deliverableSlots = DELIVERABLE_SLOTS[docType] ?? [];
+  const fieldMapping = useMemo(
+    () => resolveFieldMapping(docType, jiraFields, mappingOverrides),
+    [docType, jiraFields, mappingOverrides]
+  );
+  const matchedCustomSlots = useMemo(
+    () =>
+      deliverableSlots
+        .map((s) => {
+          const fid = fieldMapping[s.slot];
+          if (!fid || fid === "__description__") return null;
+          const meta = fieldById.get(fid);
+          return meta ? { slot: s.slot, label: s.label, fieldId: fid, fieldName: meta.name } : null;
+        })
+        .filter((x): x is { slot: string; label: string; fieldId: string; fieldName: string } => Boolean(x)),
+    [deliverableSlots, fieldMapping, fieldById]
+  );
+
+  const previewAttachedDiagrams = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (model.type === "detail-design") {
+      if (model.classDiagram.trim()) map.dd_class_diagram = "class-diagram.png";
+      if (model.seqAsIs.trim()) map.dd_seq_asis = "sequence-as-is.png";
+      if (model.seqToBe.trim()) map.dd_seq_tobe = "sequence-to-be.png";
+    }
+    return map;
+  }, [model]);
+
+  const previewPayload = useMemo(
+    () =>
+      buildMappedJiraPayload({
+        model,
+        mapping: fieldMapping,
+        metadata: { priorityId, labelsText },
+        attachedDiagrams: previewAttachedDiagrams,
+      }),
+    [model, fieldMapping, priorityId, labelsText, previewAttachedDiagrams]
+  );
+
+  function handleOverrideChange(slot: string, nextFieldId: string) {
+    const next = { ...mappingOverrides };
+    if (!nextFieldId) {
+      delete next[slot];
+    } else {
+      next[slot] = nextFieldId;
+    }
+    setMappingOverrides(next);
+    if (issueTypeId) {
+      saveFieldMappingOverrides(projectId, issueTypeId, next);
+    }
+  }
 
   function update<K extends keyof EditableDocModel>(key: K, value: EditableDocModel[K]) {
     setModel((prev) => ({ ...prev, [key]: value }));
@@ -208,7 +328,43 @@ export default function JiraDocumentComposer({
     setNotice(null);
     setSubmitting(true);
     try {
-      const description = buildJiraWikiFromModel(model);
+      // 1. For Detail Design, render Mermaid diagrams into crisp 2x PNG images (NEVER dump raw Mermaid syntax!)
+      const attachments: Array<{ filename: string; base64: string; mimeType: string }> = [];
+      const attachedDiagrams: Record<string, string> = {};
+      const diagramRenderErrors: string[] = [];
+
+      if (model.type === "detail-design") {
+        const jobs: Array<{ slot: string; filename: string; code: string; label: string }> = [];
+        if (model.classDiagram.trim()) {
+          jobs.push({ slot: "dd_class_diagram", filename: "class-diagram.png", code: model.classDiagram, label: "Class Diagram" });
+        }
+        if (model.seqAsIs.trim()) {
+          jobs.push({ slot: "dd_seq_asis", filename: "sequence-as-is.png", code: model.seqAsIs, label: "Sequence Diagram (AS-IS)" });
+        }
+        if (model.seqToBe.trim()) {
+          jobs.push({ slot: "dd_seq_tobe", filename: "sequence-to-be.png", code: model.seqToBe, label: "Sequence Diagram (TO-BE)" });
+        }
+        for (const job of jobs) {
+          try {
+            const base64 = await renderMermaidToPngBase64(job.code);
+            attachments.push({ filename: job.filename, base64, mimeType: "image/png" });
+            attachedDiagrams[job.slot] = job.filename;
+          } catch (err) {
+            diagramRenderErrors.push(
+              `${job.label} PNG 변환 실패: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        }
+      }
+
+      // 2. Build clean Jira payload routing each section to its dedicated custom field (not dumping everything into description)
+      const payload = buildMappedJiraPayload({
+        model,
+        mapping: fieldMapping,
+        metadata: { priorityId, labelsText },
+        attachedDiagrams,
+      });
+
       const res = await fetch("/api/jira-test/issue", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -221,7 +377,10 @@ export default function JiraDocumentComposer({
           projectKey: jiraConfig.projectKey,
           issueTypeId,
           summary: model.summary.trim() || issueTitle,
-          description,
+          description: payload.description,
+          extraFields: payload.extraFields,
+          attachments,
+          postAttachmentFields: payload.postAttachmentFields,
           issueKey: action === "update" ? publishedDoc?.key : undefined,
           parentKey: action === "create" && willLinkParent ? parentIssueKey ?? undefined : undefined,
         }),
@@ -240,11 +399,18 @@ export default function JiraDocumentComposer({
         updatedAt: new Date().toISOString(),
       };
       onPublished(nextDoc);
-      setNotice(
+
+      const uploadedCount = Array.isArray(data.uploadedAttachments) ? data.uploadedAttachments.length : 0;
+      const serverWarnings: string[] = Array.isArray(data.warnings) ? data.warnings : [];
+      const allWarnings = [...diagramRenderErrors, ...serverWarnings];
+      const baseMsg =
         action === "update"
-          ? `${data.key}의 내용이 최신 상태로 덮어쓰기 업데이트되었습니다.`
-          : `Jira 이슈 ${data.key}가 생성되어 새 탭으로 열렸습니다.`
-      );
+          ? `${data.key}가 최신 상태로 덮어쓰기 업데이트되었습니다.`
+          : `Jira 이슈 ${data.key}가 생성되어 새 탭으로 열렸습니다.`;
+      const extraMsg = uploadedCount > 0 ? ` (다이어그램 이미지 ${uploadedCount}건 첨부·삽입 완료)` : "";
+      const warnMsg = allWarnings.length > 0 ? ` · 참고: ${allWarnings.join(" / ")}` : "";
+      setNotice(`${baseMsg}${extraMsg}${warnMsg}`);
+
       if (data.browseUrl) {
         window.open(data.browseUrl, "_blank", "noopener,noreferrer");
       }
@@ -346,6 +512,110 @@ export default function JiraDocumentComposer({
           </div>
         </div>
       </div>
+
+      {/* ── Live Jira Custom Field Mapping & Metadata Strip (Priority / Labels / Dedicated Fields) ── */}
+      {jiraConfig && (
+        <div className={styles.fieldMapBar}>
+          <div className={styles.fieldMapSummary}>
+            <div className={styles.fieldMapChips}>
+              {fieldsLoading ? (
+                <span className={`${styles.fieldMapChip} ${styles.fieldMapChipMuted}`}>
+                  Jira 전용 칸 조회 중...
+                </span>
+              ) : matchedCustomSlots.length > 0 ? (
+                <>
+                  <span>전용 칸 자동 분리:</span>
+                  {matchedCustomSlots.map((m) => (
+                    <span key={m.slot} className={styles.fieldMapChip}>
+                      {m.label} → {m.fieldName}
+                    </span>
+                  ))}
+                </>
+              ) : (
+                <span className={`${styles.fieldMapChip} ${styles.fieldMapChipMuted}`}>
+                  {jiraFields.length > 0
+                    ? `감지된 전용 칸 없음 (기본 설명칸 사용 · 커스텀 필드 ${customFieldOptions.length}개)`
+                    : "Jira 필드 매핑 대기 중"}
+                </span>
+              )}
+              {model.type === "detail-design" &&
+                (model.classDiagram.trim() || model.seqAsIs.trim() || model.seqToBe.trim()) && (
+                  <span className={styles.previewDiagramBadge}>
+                    다이어그램 PNG 이미지 자동 변환·삽입
+                  </span>
+                )}
+            </div>
+
+            <button
+              type="button"
+              className={styles.fieldMapToggle}
+              onClick={() => setFieldMapOpen((v) => !v)}
+            >
+              {fieldMapOpen ? "필드·속성 설정 접기 ▴" : "우선순위 · 레이블 · 칸 매핑 ▾"}
+            </button>
+          </div>
+
+          {fieldMapOpen && (
+            <div className={styles.fieldMapDrawer}>
+              <div className={styles.fieldMapMetaRow}>
+                <label className={styles.fieldMapLabel}>
+                  우선순위 (Priority)
+                  <select
+                    className={styles.fieldMapSelect}
+                    value={priorityId}
+                    onChange={(e) => setPriorityId(e.target.value)}
+                  >
+                    <option value="">Jira 기본값 사용</option>
+                    {priorityOptions.map((opt) => (
+                      <option key={opt.id || opt.name} value={opt.id || ""}>
+                        {opt.name || opt.value || opt.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className={styles.fieldMapLabel}>
+                  레이블 (Labels · 쉼표로 구분)
+                  <input
+                    className={styles.fieldMapInput}
+                    value={labelsText}
+                    onChange={(e) => setLabelsText(e.target.value)}
+                    placeholder="예: reqops, vcs, amr"
+                  />
+                </label>
+              </div>
+
+              <div>
+                <p className={styles.fieldMapHint} style={{ marginBottom: 8 }}>
+                  사내 Jira의 <strong>{selectedType?.name || "선택된 이슈 유형"}</strong> 화면에서 조회된 전용 칸입니다. 각 항목을 전용 칸에 넣을지, 설명(description)에 합칠지 직접 바꿀 수 있으며 이 프로젝트에 자동 저장됩니다.
+                </p>
+                <div className={styles.fieldMapGrid}>
+                  {deliverableSlots.map((slotDef) => {
+                    const currentVal = fieldMapping[slotDef.slot] || "__description__";
+                    return (
+                      <label key={slotDef.slot} className={styles.fieldMapLabel}>
+                        {slotDef.label}
+                        <select
+                          className={styles.fieldMapSelect}
+                          value={currentVal}
+                          onChange={(e) => handleOverrideChange(slotDef.slot, e.target.value)}
+                        >
+                          <option value="__description__">설명(description)에 포함</option>
+                          {customFieldOptions.map((cf) => (
+                            <option key={cf.id} value={cf.id}>
+                              {cf.name} ({cf.id})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ── Main Full-Width Document Canvas (Zero Inner Scrollbars!) ── */}
       {viewMode === "edit" ? (
@@ -746,6 +1016,14 @@ export default function JiraDocumentComposer({
             <span className={styles.previewMetaType}>
               이슈 유형: {selectedType?.name || publishedDoc?.issueTypeName || "미선택"}
             </span>
+            {priorityId && (
+              <span className={styles.previewMetaType}>
+                우선순위: {priorityOptions.find((p) => p.id === priorityId)?.name || priorityId}
+              </span>
+            )}
+            {labelsText.trim() && (
+              <span className={styles.previewMetaType}>레이블: {labelsText.trim()}</span>
+            )}
             {willLinkParent && (
               <span className={styles.previewMetaParent}>상위 이슈: {parentIssueKey}</span>
             )}
@@ -754,26 +1032,101 @@ export default function JiraDocumentComposer({
             </span>
           </div>
           <div className={styles.previewTitle}>{model.summary || issueTitle}</div>
-          <div className={styles.previewContent}>
-            <div dangerouslySetInnerHTML={{ __html: buildRichHtmlFromModel(model) }} />
+
+          <div className={styles.previewFieldList}>
+            {/* Description card */}
+            <div className={styles.previewFieldCard}>
+              <div className={styles.previewFieldHead}>
+                <span>설명 (Description)</span>
+                <span className={styles.previewFieldId}>description</span>
+              </div>
+              <div className={styles.previewFieldBody}>
+                {matchedCustomSlots.length === 0 ? (
+                  <div dangerouslySetInnerHTML={{ __html: buildRichHtmlFromModel(model) }} />
+                ) : (
+                  previewPayload.description || "(모든 항목이 전용 칸으로 분리되었습니다)"
+                )}
+              </div>
+            </div>
+
+            {/* Dedicated mapped custom text fields */}
+            {Object.entries(previewPayload.extraFields)
+              .filter(([fid]) => fid.startsWith("customfield_"))
+              .map(([fid, val]) => (
+                <div key={fid} className={styles.previewFieldCard}>
+                  <div className={styles.previewFieldHead}>
+                    <span>{fieldById.get(fid)?.name || fid}</span>
+                    <span className={styles.previewFieldId}>{fid}</span>
+                  </div>
+                  <div className={styles.previewFieldBody}>{String(val ?? "")}</div>
+                </div>
+              ))}
+
+            {/* Visual diagram cards (routed to Class Diagram / Sequence Diagram custom fields or description) */}
             {model.type === "detail-design" &&
               (model.classDiagram.trim() || model.seqAsIs.trim() || model.seqToBe.trim()) && (
-                <div className={styles.previewDiagrams}>
+                <>
                   {model.classDiagram.trim() && (
-                    <MermaidDiagram appearance="jira" code={model.classDiagram} label="Class Diagram" copyable />
+                    <div className={styles.previewFieldCard}>
+                      <div className={styles.previewFieldHead}>
+                        <span>
+                          {fieldMapping.dd_class_diagram && fieldMapping.dd_class_diagram !== "__description__"
+                            ? `${fieldById.get(fieldMapping.dd_class_diagram)?.name || "Class Diagram"} (전용 칸)`
+                            : "Class Diagram (설명칸에 PNG 이미지 삽입)"}
+                        </span>
+                        <span className={styles.previewDiagramBadge}>
+                          class-diagram.png 자동 첨부·렌더링
+                        </span>
+                      </div>
+                      <div className={styles.previewFieldBody}>
+                        <MermaidDiagram appearance="jira" code={model.classDiagram} label="Class Diagram" copyable />
+                      </div>
+                    </div>
                   )}
-                  {model.seqAsIs.trim() && (
-                    <MermaidDiagram appearance="jira" code={model.seqAsIs} label="Sequence Diagram (AS-IS)" copyable />
+                  {(model.seqAsIs.trim() || model.seqToBe.trim()) && (
+                    <div className={styles.previewFieldCard}>
+                      <div className={styles.previewFieldHead}>
+                        <span>
+                          {fieldMapping.dd_seq_combined && fieldMapping.dd_seq_combined !== "__description__"
+                            ? `${fieldById.get(fieldMapping.dd_seq_combined)?.name || "Sequence Diagram"} (전용 칸)`
+                            : fieldMapping.dd_seq_tobe && fieldMapping.dd_seq_tobe !== "__description__"
+                              ? `${fieldById.get(fieldMapping.dd_seq_tobe)?.name || "Sequence Diagram"} (전용 칸)`
+                              : "Sequence Diagram (설명칸에 PNG 이미지 삽입)"}
+                        </span>
+                        <span className={styles.previewDiagramBadge}>
+                          PNG 이미지 자동 첨부·렌더링
+                        </span>
+                      </div>
+                      <div className={styles.previewFieldBody}>
+                        <div className={styles.previewDiagrams}>
+                          {model.seqAsIs.trim() && (
+                            <MermaidDiagram appearance="jira" code={model.seqAsIs} label="Sequence Diagram (AS-IS)" copyable />
+                          )}
+                          {model.seqToBe.trim() && (
+                            <MermaidDiagram appearance="jira" code={model.seqToBe} label="Sequence Diagram (TO-BE)" copyable />
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   )}
-                  {model.seqToBe.trim() && (
-                    <MermaidDiagram appearance="jira" code={model.seqToBe} label="Sequence Diagram (TO-BE)" copyable />
-                  )}
-                </div>
+                </>
               )}
           </div>
+
           <details className={styles.previewWikiDetails}>
-            <summary>Jira API로 전송되는 Wiki 마크업 원문 보기</summary>
-            <pre className={styles.previewWikiPre}>{buildJiraWikiFromModel(model)}</pre>
+            <summary>Jira API로 전송되는 필드별 최종 페이로드 보기</summary>
+            <pre className={styles.previewWikiPre}>
+              {JSON.stringify(
+                {
+                  summary: model.summary || issueTitle,
+                  description: previewPayload.description,
+                  extraFields: previewPayload.extraFields,
+                  postAttachmentFields: previewPayload.postAttachmentFields,
+                },
+                null,
+                2
+              )}
+            </pre>
           </details>
         </div>
       )}
@@ -894,7 +1247,7 @@ export default function JiraDocumentComposer({
 
       {previewModalOpen && (
         <Modal
-          title="Jira 등록 미리보기"
+          title="Jira 등록 미리보기 (필드별 분리 확인)"
           wide
           onClose={() => setPreviewModalOpen(false)}
         >
@@ -907,6 +1260,14 @@ export default function JiraDocumentComposer({
             <span className={styles.previewMetaType}>
               이슈 유형: {selectedType?.name || publishedDoc?.issueTypeName || "미선택"}
             </span>
+            {priorityId && (
+              <span className={styles.previewMetaType}>
+                우선순위: {priorityOptions.find((p) => p.id === priorityId)?.name || priorityId}
+              </span>
+            )}
+            {labelsText.trim() && (
+              <span className={styles.previewMetaType}>레이블: {labelsText.trim()}</span>
+            )}
             {willLinkParent && (
               <span className={styles.previewMetaParent}>상위 이슈: {parentIssueKey}</span>
             )}
@@ -917,27 +1278,97 @@ export default function JiraDocumentComposer({
 
           <div className={styles.previewTitle}>{model.summary || issueTitle}</div>
 
-          <div className={styles.previewContent}>
-            <div dangerouslySetInnerHTML={{ __html: buildRichHtmlFromModel(model) }} />
+          <div className={styles.previewFieldList}>
+            <div className={styles.previewFieldCard}>
+              <div className={styles.previewFieldHead}>
+                <span>설명 (Description)</span>
+                <span className={styles.previewFieldId}>description</span>
+              </div>
+              <div className={styles.previewFieldBody}>
+                {matchedCustomSlots.length === 0 ? (
+                  <div dangerouslySetInnerHTML={{ __html: buildRichHtmlFromModel(model) }} />
+                ) : (
+                  previewPayload.description || "(모든 항목이 전용 칸으로 분리되었습니다)"
+                )}
+              </div>
+            </div>
+
+            {Object.entries(previewPayload.extraFields)
+              .filter(([fid]) => fid.startsWith("customfield_"))
+              .map(([fid, val]) => (
+                <div key={fid} className={styles.previewFieldCard}>
+                  <div className={styles.previewFieldHead}>
+                    <span>{fieldById.get(fid)?.name || fid}</span>
+                    <span className={styles.previewFieldId}>{fid}</span>
+                  </div>
+                  <div className={styles.previewFieldBody}>{String(val ?? "")}</div>
+                </div>
+              ))}
+
             {model.type === "detail-design" &&
               (model.classDiagram.trim() || model.seqAsIs.trim() || model.seqToBe.trim()) && (
-                <div className={styles.previewDiagrams}>
+                <>
                   {model.classDiagram.trim() && (
-                    <MermaidDiagram appearance="jira" code={model.classDiagram} label="Class Diagram" copyable />
+                    <div className={styles.previewFieldCard}>
+                      <div className={styles.previewFieldHead}>
+                        <span>
+                          {fieldMapping.dd_class_diagram && fieldMapping.dd_class_diagram !== "__description__"
+                            ? `${fieldById.get(fieldMapping.dd_class_diagram)?.name || "Class Diagram"} (전용 칸)`
+                            : "Class Diagram (설명칸에 PNG 이미지 삽입)"}
+                        </span>
+                        <span className={styles.previewDiagramBadge}>
+                          class-diagram.png 자동 첨부·렌더링
+                        </span>
+                      </div>
+                      <div className={styles.previewFieldBody}>
+                        <MermaidDiagram appearance="jira" code={model.classDiagram} label="Class Diagram" copyable />
+                      </div>
+                    </div>
                   )}
-                  {model.seqAsIs.trim() && (
-                    <MermaidDiagram appearance="jira" code={model.seqAsIs} label="Sequence Diagram (AS-IS)" copyable />
+                  {(model.seqAsIs.trim() || model.seqToBe.trim()) && (
+                    <div className={styles.previewFieldCard}>
+                      <div className={styles.previewFieldHead}>
+                        <span>
+                          {fieldMapping.dd_seq_combined && fieldMapping.dd_seq_combined !== "__description__"
+                            ? `${fieldById.get(fieldMapping.dd_seq_combined)?.name || "Sequence Diagram"} (전용 칸)`
+                            : fieldMapping.dd_seq_tobe && fieldMapping.dd_seq_tobe !== "__description__"
+                              ? `${fieldById.get(fieldMapping.dd_seq_tobe)?.name || "Sequence Diagram"} (전용 칸)`
+                              : "Sequence Diagram (설명칸에 PNG 이미지 삽입)"}
+                        </span>
+                        <span className={styles.previewDiagramBadge}>
+                          PNG 이미지 자동 첨부·렌더링
+                        </span>
+                      </div>
+                      <div className={styles.previewFieldBody}>
+                        <div className={styles.previewDiagrams}>
+                          {model.seqAsIs.trim() && (
+                            <MermaidDiagram appearance="jira" code={model.seqAsIs} label="Sequence Diagram (AS-IS)" copyable />
+                          )}
+                          {model.seqToBe.trim() && (
+                            <MermaidDiagram appearance="jira" code={model.seqToBe} label="Sequence Diagram (TO-BE)" copyable />
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   )}
-                  {model.seqToBe.trim() && (
-                    <MermaidDiagram appearance="jira" code={model.seqToBe} label="Sequence Diagram (TO-BE)" copyable />
-                  )}
-                </div>
+                </>
               )}
           </div>
 
           <details className={styles.previewWikiDetails}>
-            <summary>Jira API로 전송되는 Wiki 마크업 원문 보기</summary>
-            <pre className={styles.previewWikiPre}>{buildJiraWikiFromModel(model)}</pre>
+            <summary>Jira API로 전송되는 필드별 최종 페이로드 보기</summary>
+            <pre className={styles.previewWikiPre}>
+              {JSON.stringify(
+                {
+                  summary: model.summary || issueTitle,
+                  description: previewPayload.description,
+                  extraFields: previewPayload.extraFields,
+                  postAttachmentFields: previewPayload.postAttachmentFields,
+                },
+                null,
+                2
+              )}
+            </pre>
           </details>
 
           <div className={styles.previewModalFooter}>

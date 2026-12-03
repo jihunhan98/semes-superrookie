@@ -7,6 +7,14 @@
       "static/chunks/1559.22285a65aeb2e4ba.js"
     ]
   },
+  "app/lib/mermaidToPng.ts -> mermaid": {
+    "id": 49849,
+    "files": [
+      "static/chunks/26d302b2.ea27dceb066d4375.js",
+      "static/chunks/ea233666.9972a800a56ec801.js",
+      "static/chunks/1559.22285a65aeb2e4ba.js"
+    ]
+  },
   "node_modules/@mermaid-js/parser/dist/mermaid-parser.core.mjs -> ./chunks/mermaid-parser.core/architecture-7GRP2DOG.mjs": {
     "id": 98501,
     "files": [
