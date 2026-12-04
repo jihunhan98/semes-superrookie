@@ -1,0 +1,494 @@
+/* Centered Notion/Linear Specification Page for requirements/[reqId] */
+
+.page {
+  min-width: 0;
+  padding: 26px 32px 56px !important;
+  background: #f5f7fb;
+}
+
+.canvas {
+  max-width: 1020px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.crumb {
+  font-size: 12.2px;
+  color: #64748b;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.crumb a {
+  color: #475569;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.crumb a:hover {
+  color: #0052cc;
+  text-decoration: underline;
+}
+
+/* Header with ONE Primary Action */
+.docHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.titleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.reqId {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: #eef6ff;
+  color: #0052cc;
+  border: 1px solid #bfd9ff;
+  white-space: nowrap;
+}
+
+.docTitle {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: #0f172a;
+  line-height: 1.3;
+  margin: 0;
+}
+
+.pillGreen {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #059669;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pillAmber {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #b45309;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pillVersion {
+  font-family: var(--mono, ui-monospace, Menlo, monospace);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+  color: #4338ca;
+  font-size: 11.8px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pillRed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #dc2626;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Quiet 1-Line Metadata Strip */
+.metaStrip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12.8px;
+  color: #64748b;
+}
+
+.metaStrip span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.metaStrip b {
+  color: #475569;
+  font-weight: 700;
+}
+
+.metaDot {
+  color: #cbd5e1;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 10px;
+  padding: 9px 15px;
+  font-family: inherit;
+  font-size: 13.2px;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.btnPrimary {
+  background: #0052cc;
+  border-color: #0052cc;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 82, 204, 0.2);
+  padding: 9px 18px;
+}
+
+.btnPrimary:hover {
+  background: #0747a6;
+  border-color: #0747a6;
+}
+
+.btnSm {
+  padding: 5px 11px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+/* Hero Specification Paper Card */
+.specCard {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.045);
+  overflow: hidden;
+  margin-top: 20px;
+}
+
+.specHead {
+  padding: 15px 28px;
+  border-bottom: 1px solid #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #fcfdff;
+}
+
+.specHeadLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.2px;
+  font-weight: 800;
+  color: #475569;
+}
+
+.specReadonly {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #64748b;
+  background: #f1f5f9;
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+
+.specHeadRight {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.quietLink {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #64748b;
+  text-decoration: none;
+}
+
+.quietLink:hover {
+  color: #0052cc;
+  text-decoration: underline;
+}
+
+.dividerPipe {
+  color: #e2e8f0;
+}
+
+.specBody {
+  padding: 30px 36px 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.specRow {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+}
+
+.specNum {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: #f1f5f9;
+  color: #475569;
+  font-family: var(--mono, ui-monospace, Menlo, monospace);
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.specText {
+  font-size: 15.2px;
+  line-height: 1.85;
+  color: #1e293b;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.specPlain {
+  font-size: 15.2px;
+  line-height: 1.95;
+  color: #1e293b;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+/* Click-to-Expand Secondary Accordions */
+.accordionStack {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.accordion {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.accordion[open] {
+  border-color: #cbd5e1;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+}
+
+.accordionAlert {
+  border-color: #fecaca;
+}
+
+.accordion summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 14px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  user-select: none;
+}
+
+.accordion summary::-webkit-details-marker {
+  display: none;
+}
+
+.accordion summary:hover {
+  background: #fafcff;
+}
+
+.accLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.accArrow {
+  font-size: 11px;
+  color: #64748b;
+  transition: transform 0.15s ease;
+  display: inline-block;
+  width: 14px;
+  flex-shrink: 0;
+}
+
+.accordion[open] .accArrow {
+  transform: rotate(90deg);
+  color: #0052cc;
+}
+
+.accTitle {
+  font-size: 13.8px;
+  font-weight: 800;
+  color: #0f172a;
+  white-space: nowrap;
+}
+
+.accPreview {
+  font-size: 12.8px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.accRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.accBody {
+  padding: 16px 22px 20px 46px;
+  border-top: 1px solid #f1f5f9;
+  background: #fcfdff;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.accMetaGrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  font-size: 13px;
+  color: #475569;
+}
+
+.accMetaGrid b {
+  color: #64748b;
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.accNote {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 13.8px;
+  line-height: 1.7;
+  color: #1e293b;
+  white-space: pre-wrap;
+}
+
+.verList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.verRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  font-size: 13px;
+}
+
+.verRowLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.verDate {
+  font-size: 12px;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.verLink {
+  color: #0052cc;
+  font-weight: 700;
+  font-size: 12.8px;
+  text-decoration: none;
+}
+
+.verLink:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 720px) {
+  .page {
+    padding: 16px 14px 36px !important;
+  }
+  .specHead {
+    padding: 12px 16px;
+  }
+  .specBody {
+    padding: 20px 18px 24px;
+  }
+  .accBody {
+    padding: 14px 16px 18px;
+  }
+}
