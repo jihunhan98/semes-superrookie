@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { getGlossarySummary, listJiraTargets, type JiraTarget } from "../lib/api";
+import { loadProjectJiraConfig, loadPublishedJiraDocs, type ProjectJiraConfig } from "../lib/jiraConfig";
 import { useImpactEvents } from "../lib/hooks/useImpactEvents";
 import { getCurrentUser } from "../lib/session";
 import Link from "next/link";
@@ -40,12 +41,16 @@ export default function ProjectSidebar({
 }) {
   const [pending, setPending] = useState<number | null>(null);
   const [jiraTargets, setJiraTargets] = useState<JiraTarget[]>([]);
+  const [localJira, setLocalJira] = useState<ProjectJiraConfig | null>(null);
+  const [publishedCount, setPublishedCount] = useState(0);
   const { events } = useImpactEvents(projectId);
   const pathname = usePathname();
 
   useEffect(() => {
     let cancelled = false;
     const refresh = () => {
+      setLocalJira(loadProjectJiraConfig(projectId));
+      setPublishedCount(Object.keys(loadPublishedJiraDocs(projectId)).length);
       const user = getCurrentUser();
       if (!user) return;
       getGlossarySummary(projectId, user.id)
@@ -57,13 +62,24 @@ export default function ProjectSidebar({
     };
     refresh();
     window.addEventListener("focus", refresh);
+    window.addEventListener("storage", refresh);
     window.addEventListener("reqops:glossary-updated", refresh);
+    window.addEventListener("reqops:jira-updated", refresh);
     return () => {
       cancelled = true;
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("storage", refresh);
       window.removeEventListener("reqops:glossary-updated", refresh);
+      window.removeEventListener("reqops:jira-updated", refresh);
     };
   }, [projectId, pathname]);
+
+  const isConnected = Boolean(localJira || jiraTargets.length > 0);
+  const connectedLabel = localJira
+    ? `[${localJira.projectKey}] ${localJira.projectName}${publishedCount > 0 ? ` · 발행 ${publishedCount}건` : ""}`
+    : jiraTargets.length > 0
+      ? `${jiraTargets.map((t) => t.jiraProjectKey).slice(0, 2).join(", ")}${jiraTargets.length > 2 ? ` 외 ${jiraTargets.length - 2}` : ""}`
+      : "프로젝트 설정에서 Jira를 연결하세요";
 
   return (
     <aside className="side">
@@ -127,11 +143,19 @@ export default function ProjectSidebar({
       </Link>
 
       <div className="side-jira-footer">
-        <Link href={`/projects/${projectId}/settings`} className="side-jira-box">
-          <strong>{jiraTargets.length > 0 ? "◆ 사내 Jira 연결됨" : "◆ 사내 Jira 연결 설정"}</strong>
-          {jiraTargets.length > 0
-            ? `${jiraTargets.map((t) => t.jiraProjectKey).slice(0, 2).join(", ")}${jiraTargets.length > 2 ? ` 외 ${jiraTargets.length - 2}` : ""}`
-            : "프로젝트 설정에서 Jira를 연결하세요"}
+        <Link
+          href={`/projects/${projectId}/settings`}
+          className="side-jira-box"
+          style={
+            isConnected
+              ? { background: "#ecfdf5", borderColor: "#a7f3d0", color: "#065f46" }
+              : undefined
+          }
+        >
+          <strong style={isConnected ? { color: "#059669" } : undefined}>
+            {isConnected ? "● 사내 Jira 연결됨" : "◆ 사내 Jira 연결 설정"}
+          </strong>
+          {connectedLabel}
         </Link>
       </div>
     </aside>

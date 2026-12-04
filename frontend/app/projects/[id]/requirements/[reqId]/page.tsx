@@ -6,15 +6,10 @@ import { useParams, useRouter } from "next/navigation";
 import Header from "../../../../components/Header";
 import ProjectSidebar from "../../../../components/ProjectSidebar";
 import RequirementImpactPanel from "../../../../components/RequirementImpactPanel";
-import WorkflowStepper from "../../../../components/WorkflowStepper";
-import {
-  getProject,
-  getRequirement,
-  type ProjectDetail,
-  type RequirementDetail,
-} from "../../../../lib/api";
+import { getProject, getRequirement, type ProjectDetail, type RequirementDetail } from "../../../../lib/api";
+import { useImpactEvents } from "../../../../lib/hooks/useImpactEvents";
 import { getCurrentUser } from "../../../../lib/session";
-import { displayStep } from "../../../../lib/workflowDisplay";
+import ui from "../../../../components/UnifiedWorkspace.module.css";
 
 export default function RequirementDetailPage() {
   const router = useRouter();
@@ -26,6 +21,7 @@ export default function RequirementDetailPage() {
   const [req, setReq] = useState<RequirementDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const { events: impactEvents } = useImpactEvents(projectId, requirementId);
 
   useEffect(() => {
     const user = getCurrentUser();
@@ -34,7 +30,6 @@ export default function RequirementDetailPage() {
       return;
     }
     if (!Number.isFinite(projectId) || !Number.isFinite(requirementId)) return;
-
     Promise.all([getProject(projectId, user.id), getRequirement(projectId, requirementId, user.id)])
       .then(([p, r]) => {
         setProject(p);
@@ -47,7 +42,7 @@ export default function RequirementDetailPage() {
     return (
       <div className="appshell">
         <Header />
-        <main className="main">
+        <main className={`main ${ui.page}`}>
           <p className="lmsg err">{error}</p>
         </main>
       </div>
@@ -58,14 +53,17 @@ export default function RequirementDetailPage() {
     return (
       <div className="appshell">
         <Header />
-        <main className="main">
+        <main className={`main ${ui.page}`}>
           <div className="placeholder">불러오는 중…</div>
         </main>
       </div>
     );
   }
 
-  const completed = req.workflow?.step === 4 && req.workflow.bundleState === "CONFIRMED";
+  const completed =
+    req.workflow?.bundleState === "CONFIRMED" ||
+    (req.workflow?.step === 4 && req.workflow?.label?.includes("확정"));
+  const isConfirmed = req.state === "CONFIRMED";
 
   return (
     <div className="appshell">
@@ -74,157 +72,204 @@ export default function RequirementDetailPage() {
         {sidebarOpen && (
           <ProjectSidebar projectId={project.id} projectName={project.name} active="requirements" />
         )}
-        <main className="main requirement-detail-main">
-          <div className="crumb">
-            <Link href={`/projects/${project.id}/requirements`}>
-              <b>요구사항</b>
-            </Link>{" "}
-            / {req.reqKey}
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <h1 style={{ fontSize: 22, fontWeight: 800, margin: 0, fontFamily: "var(--mono)" }}>{req.reqKey}</h1>
-            <span className="lbl" style={{ padding: "2px 11px", background: "var(--surface-muted)", color: "var(--muted)" }}>
-              {req.stateLabel}
-            </span>
-            {req.version && <span className="tagv">🏷 v{req.version}</span>}
-            {/* 이 페이지는 읽기 전용 — 실제 편집(확정 포함)은 전부 이 버튼 너머(수정 화면)에서
-                한다. 확정 전/후 구분 없이 같은 화면 하나로 처리한다 — 등록 자체가 이미
-                최초 확정의 시작이고, 그 뒤로는 전부 "수정"이기 때문. */}
-            <Link
-              className="btn"
-              href={`/projects/${project.id}/requirements/${req.id}/edit`}
-              style={{ marginLeft: "auto" }}
-            >
-              수정하기
-            </Link>
+        <main className={`main ${ui.page}`}>
+          <div className={ui.crumb}>
+            <Link href={`/projects/${project.id}/requirements`}>요구사항</Link>
+            <span>/</span>
+            <span>{req.reqKey}</span>
           </div>
 
-          <section className="detail-workflow">
-            <div className="detail-workflow-head">
-              <div>
-                <span className="section-kicker">CURRENT WORKFLOW</span>
-                <h2>{completed ? "개발 이슈와 산출물 확정 완료" : req.workflow?.step === 4 ? "산출물 검토를 진행하세요" : req.state === "CONFIRMED" ? "요구사항이 확정되었습니다" : "고객 합의와 확정을 진행하세요"}</h2>
-                {req.workflow && <p>개발 이슈 {req.workflow.issueCount}개 · 산출물 {req.workflow.artifactCount} / {req.workflow.expectedArtifactCount} · {req.workflow.label}</p>}
-              </div>
-              <div className="detail-actions">
-                {req.state === "CONFIRMED" ? (
-                  <>
-                    {!completed && <Link className="btn prim" href={`/projects/${project.id}/requirements/${req.id}/issues`}>개발 이슈 도출</Link>}
-                    <Link className="btn" href={`/projects/${project.id}/requirements/${req.id}/review`}>{completed ? "확정 산출물 보기" : "산출물 검토"}</Link>
-                  </>
-                ) : (
-                  <Link className="btn prim" href={`/projects/${project.id}/requirements/${req.id}/edit`}>검토·수정 계속하기</Link>
-                )}
-              </div>
-            </div>
-            <WorkflowStepper step={displayStep(req.state)} />
-          </section>
-
-          <RequirementImpactPanel projectId={projectId} requirementId={requirementId} />
-
-          {/* 본문 ↔ 버전 이력 탭 */}
-          <div className="rtabs">
-            <a className="on">본문</a>
-            <Link href={`/projects/${project.id}/requirements/${req.id}/versions`}>
-              버전 이력
-              <span className="ct">{req.versions.length}</span>
-            </Link>
-          </div>
-
-          {/* 이 화면은 읽기 전용이다 — 다시 분석 같은 동작도 여기 두지 않는다.
-              AI 검토는 수정 화면(위 "수정하기")에서만 본다. 여기서는 확정된 요구사항이
-              무엇인지와, 그걸 둘러싼 기본 정보(요청자·담당자·등록일·고객 합의)만 보여준다. */}
-          <div className="jf" style={{ maxWidth: 1400, marginTop: 16, borderBottom: "none", gap: 22, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
-              <b style={{ color: "var(--muted)", fontWeight: 600 }}>요청자</b>{" "}
-              {req.requesterDept ? `${req.requesterDept} · ` : ""}
-              {req.requesterName ?? "—"}
-            </span>
-            <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
-              <b style={{ color: "var(--muted)", fontWeight: 600 }}>담당자</b> {req.assigneeName ?? "—"}
-            </span>
-            <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
-              <b style={{ color: "var(--muted)", fontWeight: 600 }}>등록일</b> {req.createdAt ?? "—"}
-            </span>
-          </div>
-
-          <div className="wcard readonly" style={{ marginTop: 16, maxWidth: 1400 }}>
-            <div className="wch">
-              📄 {req.version ? `확정본 v${req.version}` : "등록 원문"}
-              <span className="rt">
-                <span className="lbl" style={{ padding: "1px 9px", background: "var(--surface-muted)", color: "var(--muted)" }}>
-                  읽기 전용
-                </span>
+          {/* Unified Slim 1-Line Page Header (Zero Emojis) */}
+          <header className={ui.pageHead}>
+            <div className={ui.headLeft}>
+              <span className={ui.keyPill}>{req.reqKey}</span>
+              <h1 className={ui.pageTitle}>요구사항 명세 상세</h1>
+              <span className={`${ui.statusPill} ${isConfirmed ? ui.statusPillGreen : ui.statusPillAmber}`}>
+                {req.stateLabel}
               </span>
+              {req.version && <span className={ui.versionPill}>v{req.version}</span>}
             </div>
-            <div className="wcb">
-              <div className="srctext">{req.content}</div>
-            </div>
-          </div>
 
-          {/* 고객 합의 기록 — 어느 버전이 이 합의로 확정됐는지(또는 아직 확정에 안
-              쓰였는지)를 같이 보여준다 — "합의는 했는데 이게 언제 확정에 반영된 건지"
-              를 따로 찾아보지 않아도 되게. */}
-          <div className="wcard" style={{ marginTop: 16, maxWidth: 1400, borderColor: "var(--purple)" }}>
-            <div className="wch">
-              🤝 고객 합의
-              {req.consensus && (
-                <span className="rt cdone">
-                  {req.consensus.usedForVersion ? `✓ v${req.consensus.usedForVersion}` : "✓ 합의 완료"}
-                </span>
-              )}
+            <div className={ui.headRight}>
+              <div className={ui.segTabs} role="tablist">
+                <span className={`${ui.segTab} ${ui.segTabActive}`}>본문</span>
+                <Link className={ui.segTab} href={`/projects/${project.id}/requirements/${req.id}/versions`}>
+                  버전 이력 ({req.versions.length})
+                </Link>
+              </div>
+              <Link className={ui.btn} href={`/projects/${project.id}/requirements/${req.id}/edit`}>
+                수정하기
+              </Link>
             </div>
-            <div className="wcb consensus">
-              {req.consensus ? (
-                <>
-                  <div className="crow">
-                    <span>
-                      <b>방법</b>
-                      {req.consensus.method}
-                    </span>
-                    <span>
-                      <b>고객측 담당자</b>
-                      {req.consensus.customerContact}
-                    </span>
-                    <span>
-                      <b>합의일</b>
-                      {req.consensus.agreedOn}
-                    </span>
-                    {req.consensus.recordedByName && (
+          </header>
+
+          {impactEvents.length > 0 && (
+            <div style={{ marginBottom: 16 }}>
+              <RequirementImpactPanel projectId={projectId} requirementId={requirementId} />
+            </div>
+          )}
+
+          {/* 65/35 Unified Specification Sheet + Structured Right Sidebar */}
+          <div className={ui.split65}>
+            {/* Left: Clean Specification Document Card */}
+            <section className={ui.card}>
+              <div className={ui.cardHead}>
+                <div className={ui.cardHeadTitle}>
+                  <span>{req.version ? `확정 본문 v${req.version}` : "등록 원문"}</span>
+                </div>
+                <span className={ui.statusPill}>읽기 전용</span>
+              </div>
+              <div className={ui.cardBody}>
+                <div className={ui.docText}>{req.content}</div>
+              </div>
+            </section>
+
+            {/* Right: Next Action + Metadata + Customer Consensus */}
+            <aside className={ui.stack}>
+              {/* Current Workflow Next Step Card */}
+              <section className={ui.card}>
+                <div className={ui.cardHead}>
+                  <span className={ui.cardHeadTitle}>진행 단계 · 다음 작업</span>
+                  <span className={`${ui.statusPill} ${completed ? ui.statusPillGreen : ui.statusPillBlue}`}>
+                    {completed ? "완료" : req.workflow?.label || req.stateLabel}
+                  </span>
+                </div>
+                <div className={ui.cardBody} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div style={{ fontSize: 13.5, color: "#334155", lineHeight: 1.6 }}>
+                    <strong style={{ color: "#0f172a", display: "block", marginBottom: 4 }}>
+                      {completed
+                        ? "개발 이슈와 산출물이 최종 확정되었습니다."
+                        : req.workflow?.step === 4
+                          ? "도출된 개발 이슈와 산출물을 검토하고 Jira에 등록하세요."
+                          : isConfirmed
+                            ? "요구사항이 확정되었습니다. 개발 이슈로 분할하거나 산출물을 검토하세요."
+                            : "AI 검토 항목을 결정하고 고객 합의 후 확정하세요."}
+                    </strong>
+                    {req.workflow && (
                       <span>
-                        <b>기록</b>
-                        {req.consensus.recordedByName}
+                        개발 이슈 {req.workflow.issueCount}개 · 산출물 {req.workflow.artifactCount} /{" "}
+                        {req.workflow.expectedArtifactCount}
                       </span>
                     )}
                   </div>
-                  {req.consensus.note && <div className="ctext">{req.consensus.note}</div>}
-                  {!req.consensus.usedForVersion && (
-                    <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "10px 0 0" }}>
-                      아직 어떤 확정에도 쓰이지 않았습니다 — 다음 확정의 근거가 됩니다.
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    {isConfirmed ? (
+                      <>
+                        {!completed && (
+                          <Link
+                            className={`${ui.btn} ${ui.btnPrimary}`}
+                            href={`/projects/${project.id}/requirements/${req.id}/issues`}
+                          >
+                            개발 이슈 도출 →
+                          </Link>
+                        )}
+                        <Link
+                          className={`${ui.btn} ${completed ? ui.btnPrimary : ui.btnSoftBlue}`}
+                          href={`/projects/${project.id}/requirements/${req.id}/review`}
+                        >
+                          {completed ? "확정 산출물 · Jira 보기 →" : "산출물 검토 · Jira →"}
+                        </Link>
+                      </>
+                    ) : (
+                      <Link
+                        className={`${ui.btn} ${ui.btnPrimary}`}
+                        href={`/projects/${project.id}/requirements/${req.id}/edit`}
+                      >
+                        검토 · 수정 계속하기 →
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* Metadata Card */}
+              <section className={ui.card}>
+                <div className={ui.cardHead}>
+                  <span className={ui.cardHeadTitle}>기본 정보</span>
+                </div>
+                <div className={ui.cardBody}>
+                  <div className={ui.kvList}>
+                    <div className={ui.kvRow}>
+                      <span className={ui.kvKey}>요청자</span>
+                      <span className={ui.kvVal}>
+                        {req.requesterDept ? `${req.requesterDept} · ` : ""}
+                        {req.requesterName ?? "—"}
+                      </span>
+                    </div>
+                    <div className={ui.kvRow}>
+                      <span className={ui.kvKey}>담당자</span>
+                      <span className={ui.kvVal}>{req.assigneeName ?? "—"}</span>
+                    </div>
+                    <div className={ui.kvRow}>
+                      <span className={ui.kvKey}>등록일</span>
+                      <span className={ui.kvVal}>{req.createdAt ?? "—"}</span>
+                    </div>
+                    <div className={ui.kvRow}>
+                      <span className={ui.kvKey}>버전 이력</span>
+                      <span className={ui.kvVal}>
+                        <Link
+                          href={`/projects/${project.id}/requirements/${req.id}/versions`}
+                          style={{ color: "#0052cc", textDecoration: "none", fontWeight: 700 }}
+                        >
+                          총 {req.versions.length}건 비교 →
+                        </Link>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Customer Consensus Card */}
+              <section className={ui.card}>
+                <div className={ui.cardHead}>
+                  <span className={ui.cardHeadTitle}>고객 합의 기록</span>
+                  {req.consensus && (
+                    <span className={`${ui.statusPill} ${ui.statusPillGreen}`}>
+                      {req.consensus.usedForVersion ? `✓ v${req.consensus.usedForVersion} 반영` : "✓ 합의 완료"}
+                    </span>
+                  )}
+                </div>
+                <div className={ui.cardBody}>
+                  {req.consensus ? (
+                    <div className={ui.kvList}>
+                      <div className={ui.kvRow}>
+                        <span className={ui.kvKey}>합의 방법</span>
+                        <span className={ui.kvVal}>{req.consensus.method}</span>
+                      </div>
+                      <div className={ui.kvRow}>
+                        <span className={ui.kvKey}>고객 담당자</span>
+                        <span className={ui.kvVal}>{req.consensus.customerContact}</span>
+                      </div>
+                      <div className={ui.kvRow}>
+                        <span className={ui.kvKey}>합의일</span>
+                        <span className={ui.kvVal}>{req.consensus.agreedOn}</span>
+                      </div>
+                      {req.consensus.note && (
+                        <div
+                          style={{
+                            marginTop: 4,
+                            padding: "11px 13px",
+                            borderRadius: 10,
+                            background: "#f8fafc",
+                            border: "1px solid #e2e8f0",
+                            fontSize: 13,
+                            lineHeight: 1.65,
+                            color: "#1e293b",
+                          }}
+                        >
+                          {req.consensus.note}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p style={{ margin: 0, fontSize: 13, color: "#64748b", lineHeight: 1.65 }}>
+                      아직 고객 합의 기록이 없습니다. 상단 <strong>수정하기</strong> 화면에서 합의 내용을 기록하고 확정할 수 있습니다.
                     </p>
                   )}
-                </>
-              ) : (
-                <p style={{ fontSize: 13, color: "var(--muted)", margin: 0 }}>
-                  아직 합의 기록이 없습니다. AI 의견이 합리적이어도 <b>고객 합의 없이는 확정할 수
-                  없습니다</b> — 위 &ldquo;수정하기&rdquo;에서 기록하세요.
-                </p>
-              )}
-            </div>
+                </div>
+              </section>
+            </aside>
           </div>
-
-          {/* 확정 이력은 "버전 이력" 탭에서 diff 와 함께 본다 — 여기서 중복해 보여주지 않는다. */}
-          {req.versions.length > 0 && (
-            <p style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 16 }}>
-              확정 이력 {req.versions.length}건 ·{" "}
-              <Link
-                href={`/projects/${project.id}/requirements/${req.id}/versions`}
-                style={{ color: "var(--accent)", fontWeight: 600 }}
-              >
-                버전 이력에서 무엇이 바뀌었는지 비교 →
-              </Link>
-            </p>
-          )}
         </main>
       </div>
     </div>

@@ -75,10 +75,17 @@ export function loadProjectJiraConfig(projectId: number): ProjectJiraConfig | nu
   }
 }
 
+function notifyJiraUpdated() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("reqops:jira-updated"));
+  }
+}
+
 export function saveProjectJiraConfig(projectId: number, config: ProjectJiraConfig): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(cfgKey(projectId), JSON.stringify(config));
+    notifyJiraUpdated();
   } catch {
     // ignore storage errors
   }
@@ -88,6 +95,35 @@ export function clearProjectJiraConfig(projectId: number): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(cfgKey(projectId));
+    notifyJiraUpdated();
+  } catch {
+    // ignore
+  }
+}
+
+export function loadDocDraft<T>(projectId: number, docKey: string): T | null {
+  if (typeof window === "undefined" || !docKey) return null;
+  try {
+    const raw = window.localStorage.getItem(`reqops:jira-doc-draft:${projectId}:${docKey}`);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDocDraft(projectId: number, docKey: string, value: unknown): void {
+  if (typeof window === "undefined" || !docKey) return;
+  try {
+    window.localStorage.setItem(`reqops:jira-doc-draft:${projectId}:${docKey}`, JSON.stringify(value));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearDocDraft(projectId: number, docKey: string): void {
+  if (typeof window === "undefined" || !docKey) return;
+  try {
+    window.localStorage.removeItem(`reqops:jira-doc-draft:${projectId}:${docKey}`);
   } catch {
     // ignore
   }
@@ -195,6 +231,7 @@ export function savePublishedJiraDoc(
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(pubKey(projectId), JSON.stringify(current));
+      notifyJiraUpdated();
     } catch {
       // ignore
     }

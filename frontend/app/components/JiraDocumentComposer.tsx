@@ -7,10 +7,13 @@ import MermaidDiagram from "./MermaidDiagram";
 import Modal from "./Modal";
 import {
   buildMappedJiraPayload,
+  clearDocDraft,
   DELIVERABLE_SLOTS,
+  loadDocDraft,
   loadFieldMappingOverrides,
   pickDefaultIssueType,
   resolveFieldMapping,
+  saveDocDraft,
   saveFieldMappingOverrides,
   type JiraFieldMeta,
   type ProjectJiraConfig,
@@ -117,7 +120,14 @@ export default function JiraDocumentComposer({
   aiBusy?: boolean;
   disabled?: boolean;
 }) {
-  const [model, setModel] = useState<EditableDocModel>(() => buildEditableModel(docType, issueTitle, content));
+  const baseModel = useMemo(
+    () => buildEditableModel(docType, issueTitle, content),
+    [docKey]
+  );
+  const [model, setModel] = useState<EditableDocModel>(() => {
+    const saved = loadDocDraft<EditableDocModel>(projectId, docKey);
+    return saved && saved.type === docType ? saved : baseModel;
+  });
   const [viewMode, setViewMode] = useState<"edit" | "preview">("edit");
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -134,13 +144,27 @@ export default function JiraDocumentComposer({
   const [notice, setNotice] = useState<string | null>(null);
   const fieldCacheRef = useRef<Record<string, JiraFieldMeta[]>>({});
 
-  // Reset editable model when switching document tab/issue or after AI regeneration
+  // Restore saved local draft or reset to fresh baseline when switching tab/issue or after AI regeneration
   useEffect(() => {
-    setModel(buildEditableModel(docType, issueTitle, content));
+    const saved = loadDocDraft<EditableDocModel>(projectId, docKey);
+    setModel(saved && saved.type === docType ? saved : baseModel);
     setError(null);
     setNotice(null);
     setCopied(false);
-  }, [docKey]);
+  }, [docKey, projectId, docType, baseModel]);
+
+  const hasLocalDraft = useMemo(
+    () => JSON.stringify(model) !== JSON.stringify(baseModel),
+    [model, baseModel]
+  );
+
+  useEffect(() => {
+    if (hasLocalDraft) {
+      saveDocDraft(projectId, docKey, model);
+    } else {
+      clearDocDraft(projectId, docKey);
+    }
+  }, [hasLocalDraft, model, projectId, docKey]);
 
   const availableTypes = useMemo(() => {
     const types = jiraConfig?.issueTypes ?? [];
@@ -1197,6 +1221,42 @@ export default function JiraDocumentComposer({
             >
               ✓ Jira 반영됨 · {publishedDoc.key} ({publishedDoc.issueTypeName}) ↗
             </a>
+          ) : hasLocalDraft ? (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12.2,
+                fontWeight: 700,
+                color: "#92400e",
+                background: "#fffbeb",
+                border: "1px solid #fde68a",
+                padding: "4px 10px",
+                borderRadius: 999,
+              }}
+            >
+              ● 수정 내용 자동 임시저장됨
+              <button
+                type="button"
+                onClick={() => {
+                  clearDocDraft(projectId, docKey);
+                  setModel(baseModel);
+                }}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  color: "#b45309",
+                  textDecoration: "underline",
+                  cursor: "pointer",
+                  fontSize: 11.8,
+                  fontWeight: 700,
+                  padding: 0,
+                }}
+              >
+                원본 복원
+              </button>
+            </span>
           ) : (
             <span style={{ fontSize: 12.5, color: "#64748b" }}>
               직접 수정하거나 AI로 보완한 뒤 Jira 미리보기·등록을 진행할 수 있습니다.

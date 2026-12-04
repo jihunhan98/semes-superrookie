@@ -1,12 +1,21 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type DragEvent } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import Header from "../../../../components/Header";
 import ProjectSidebar from "../../../../components/ProjectSidebar";
+import AutoTextarea from "../../../../components/AutoTextarea";
 import { createRequirement, getProject, uploadRequirementAttachment, type ProjectDetail } from "../../../../lib/api";
-import WorkflowStepper from "../../../../components/WorkflowStepper";
 import { getCurrentUser } from "../../../../lib/session";
+import ui from "../../../../components/UnifiedWorkspace.module.css";
+
+const SAMPLE_REQUIREMENT = [
+  "1. 태스크 우선순위 값은 1~99이며, 값이 낮은 태스크를 먼저 할당한다.",
+  "2. 우선순위가 같으면 먼저 요청된 태스크를 먼저 할당한다.",
+  "3. 가용 AMR은 IDLE 상태이고, Auto 모드이며, 현재 수행 중인 작업이 없는 AMR 중 출발지까지 맨해튼 거리가 가장 짧은 장비를 선택한다.",
+  "4. AMR이 태스크 진행 중 알람이 발생하고 조치되면, 최소 SOC 기준 이상인 경우 진행 중이던 태스크를 재할당한다.",
+].join("\n");
 
 export default function RequirementNewPage() {
   const router = useRouter();
@@ -22,8 +31,8 @@ export default function RequirementNewPage() {
   const [requesterDept, setRequesterDept] = useState("");
   const [requesterName, setRequesterName] = useState("");
   const [files, setFiles] = useState<File[]>([]);
+  const [dragOver, setDragOver] = useState(false);
 
-  // 등록은 저장 + AI 초기 검토가 함께 끝나야 완료된다 → 그동안 로딩 표시.
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -37,12 +46,34 @@ export default function RequirementNewPage() {
     getProject(projectId, user.id)
       .then((p) => {
         setProject(p);
-        // 요청자 기본값은 로그인 사용자 — 대부분 본인이 등록하므로.
         setRequesterDept(user.dept ?? "");
         setRequesterName(user.name);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "프로젝트를 불러오지 못했습니다."));
   }, [projectId, router]);
+
+  function addFiles(incoming: File[]) {
+    if (!incoming.length) return;
+    setFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.name}-${f.size}`));
+      const next = [...prev];
+      for (const f of incoming) {
+        const key = `${f.name}-${f.size}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          next.push(f);
+        }
+      }
+      return next;
+    });
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragOver(false);
+    if (saving) return;
+    addFiles(Array.from(e.dataTransfer.files ?? []));
+  }
 
   async function onSubmit() {
     const user = getCurrentUser();
@@ -61,11 +92,17 @@ export default function RequirementNewPage() {
         requesterDept: requesterDept.trim(),
         requesterName: requesterName.trim(),
       });
-      const failed:string[]=[];
-      for(const file of files){try{await uploadRequirementAttachment(projectId,created.id,user.id,file);}catch{failed.push(file.name);}}
-      // 등록 직후는 상세 화면(확정본 열람용)이 아니라 검토 화면으로 바로 보낸다 —
-      // 등록과 동시에 이미 끝나 있는 AI 초기 검토 결과를 한 번 더 클릭 없이 바로 보여주려는 것.
-      const warning=failed.length?`?attachmentWarning=${encodeURIComponent(`${failed.join(", ")} 업로드 실패 · 요구사항은 정상 저장됨`)}`:"";
+      const failed: string[] = [];
+      for (const file of files) {
+        try {
+          await uploadRequirementAttachment(projectId, created.id, user.id, file);
+        } catch {
+          failed.push(file.name);
+        }
+      }
+      const warning = failed.length
+        ? `?attachmentWarning=${encodeURIComponent(`${failed.join(", ")} 업로드 실패 · 요구사항은 정상 저장됨`)}`
+        : "";
       router.push(`/projects/${projectId}/requirements/${created.id}/edit${warning}`);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "등록에 실패했습니다.");
@@ -77,8 +114,7 @@ export default function RequirementNewPage() {
     return (
       <div className="appshell">
         <Header />
-        <main className="main requirement-register">
-          <WorkflowStepper step={1} />
+        <main className={`main ${ui.page}`}>
           <p className="lmsg err">{error}</p>
         </main>
       </div>
@@ -89,7 +125,7 @@ export default function RequirementNewPage() {
     return (
       <div className="appshell">
         <Header />
-        <main className="main requirement-register">
+        <main className={`main ${ui.page}`}>
           <div className="placeholder">불러오는 중…</div>
         </main>
       </div>
@@ -103,98 +139,199 @@ export default function RequirementNewPage() {
         {sidebarOpen && (
           <ProjectSidebar projectId={project.id} projectName={project.name} active="requirements" />
         )}
-        <main className="main requirement-register">
-          <div className="crumb">
-            <b>요구사항</b> / 등록
+        <main className={`main ${ui.page}`}>
+          <div className={ui.crumb}>
+            <Link href={`/projects/${project.id}/requirements`}>요구사항</Link>
+            <span>/</span>
+            <span>새 요구사항 등록</span>
           </div>
-          <h1 style={{ fontSize: 22, fontWeight: 800, margin: "0 0 2px" }}>새 요구사항 등록</h1>
-          <p className="psub" style={{ marginBottom: 12 }}>
-            등록과 동시에 AI가 프로젝트 용어를 정리하고, 구체화할 내용을 질문합니다.
-          </p>
 
-          <div className="regcard">
-            <div className="rch">요구사항 입력</div>
-            <div className="rcb">
-              <div className="reqmeta">
-                <div className="fi2">
-                  <div className="fieldlab">요구사항 ID</div>
-                  <input
-                    value={reqKey}
-                    onChange={(e) => setReqKey(e.target.value)}
-                    placeholder="req-am-03"
-                    disabled={saving}
-                  />
-                </div>
-                <div className="fi2">
-                  <div className="fieldlab">요청자 소속</div>
-                  <input
-                    value={requesterDept}
-                    onChange={(e) => setRequesterDept(e.target.value)}
-                    placeholder="삼성전자 EDS · 설비공정그룹"
-                    disabled={saving}
-                  />
-                </div>
-                <div className="fi2">
-                  <div className="fieldlab">요청자 이름</div>
-                  <input
-                    value={requesterName}
-                    onChange={(e) => setRequesterName(e.target.value)}
-                    placeholder="김민석 책임"
-                    disabled={saving}
-                  />
-                </div>
+          <header className={ui.pageHead}>
+            <div>
+              <div className={ui.headLeft}>
+                <span className={ui.keyPill}>NEW</span>
+                <h1 className={ui.pageTitle}>새 요구사항 등록</h1>
               </div>
-              <div className="fieldlab">요구사항 내용</div>
-              <textarea
-                className="reqta"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder="AMR 매칭 시 가용한 AMR 중 가장 가까운 AMR을 선택한다."
-                disabled={saving}
-              />
-              <div className="attachment-picker">
-                <div><b>참고 자료</b><span>TXT, PDF, DOCX · 파일당 최대 10MB · 스캔 이미지는 원본만 보존</span></div>
-                <label className="btn">파일 선택<input type="file" multiple accept=".txt,.pdf,.docx,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event)=>setFiles(Array.from(event.target.files??[]))} disabled={saving}/></label>
-                {files.length>0&&<ul>{files.map(file=><li key={`${file.name}-${file.size}`}>{file.name}<span>{Math.ceil(file.size/1024)} KB</span></li>)}</ul>}
-              </div>
+              <p className={ui.pageSubtitle}>
+                요구사항을 등록하면 AI가 모호한 조건·누락 범위·기존 요구사항 상충 여부를 즉시 분석합니다.
+              </p>
             </div>
+            <div className={ui.headRight}>
+              <button
+                type="button"
+                className={`${ui.btn} ${ui.btnSoftBlue}`}
+                disabled={saving}
+                onClick={() => {
+                  if (!reqKey.trim()) setReqKey("REQ-AM-03");
+                  setContent(SAMPLE_REQUIREMENT);
+                }}
+              >
+                예시 요구사항 채우기
+              </button>
+            </div>
+          </header>
+
+          <div className={ui.split65}>
+            {/* Main Document Form Card */}
+            <section className={ui.card}>
+              <div className={ui.cardHead}>
+                <span className={ui.cardHeadTitle}>요구사항 입력</span>
+                <span className={ui.cardHeadHint}>필수 항목: 요구사항 ID, 요구사항 내용</span>
+              </div>
+              <div className={ui.cardBody}>
+                <div className={ui.fieldGrid3}>
+                  <label className={ui.field}>
+                    <span className={ui.fieldLabel}>요구사항 ID *</span>
+                    <input
+                      className={ui.input}
+                      value={reqKey}
+                      onChange={(e) => setReqKey(e.target.value)}
+                      placeholder="예: REQ-AM-03"
+                      disabled={saving}
+                    />
+                  </label>
+                  <label className={ui.field}>
+                    <span className={ui.fieldLabel}>요청자 소속</span>
+                    <input
+                      className={ui.input}
+                      value={requesterDept}
+                      onChange={(e) => setRequesterDept(e.target.value)}
+                      placeholder="예: 삼성전자 EDS · 설비공정그룹"
+                      disabled={saving}
+                    />
+                  </label>
+                  <label className={ui.field}>
+                    <span className={ui.fieldLabel}>요청자 이름</span>
+                    <input
+                      className={ui.input}
+                      value={requesterName}
+                      onChange={(e) => setRequesterName(e.target.value)}
+                      placeholder="예: 김민석 책임"
+                      disabled={saving}
+                    />
+                  </label>
+                </div>
+
+                <label className={ui.field}>
+                  <span className={ui.fieldLabel}>요구사항 내용 *</span>
+                  <AutoTextarea
+                    className={`${ui.textarea} ${ui.docTextarea}`}
+                    value={content}
+                    onChange={setContent}
+                    placeholder="요구사항 원문을 입력하세요. 문장별 번호(1., 2.)로 작성하면 AI 검토와 이슈 분할 정확도가 더욱 높아집니다."
+                    disabled={saving}
+                  />
+                </label>
+
+                <div
+                  className={`${ui.dropzone} ${dragOver ? ui.dropzoneActive : ""}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOver(true);
+                  }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={handleDrop}
+                >
+                  <div className={ui.dropzoneText}>
+                    <strong>참고 자료 첨부 (드래그 앤 드롭 또는 파일 선택)</strong>
+                    <span>TXT, PDF, DOCX · 파일당 최대 10MB · 스캔 이미지는 원본만 보존</span>
+                  </div>
+                  <label className={`${ui.btn} ${ui.btnSm}`} style={{ position: "relative", overflow: "hidden" }}>
+                    파일 선택
+                    <input
+                      type="file"
+                      multiple
+                      accept=".txt,.pdf,.docx,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                      onChange={(e) => addFiles(Array.from(e.target.files ?? []))}
+                      disabled={saving}
+                      style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }}
+                    />
+                  </label>
+                  {files.length > 0 && (
+                    <ul className={ui.fileList}>
+                      {files.map((file, idx) => (
+                        <li key={`${file.name}-${file.size}`} className={ui.fileChip}>
+                          <span>{file.name}</span>
+                          <small style={{ color: "#64748b" }}>{Math.ceil(file.size / 1024)} KB</small>
+                          <button
+                            type="button"
+                            className={ui.fileChipRemove}
+                            aria-label={`${file.name} 제거`}
+                            onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            ×
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* Right AI Review Guide Card */}
+            <aside className={ui.card}>
+              <div className={ui.cardHead}>
+                <span className={ui.cardHeadTitle}>등록 직후 AI가 점검하는 항목</span>
+              </div>
+              <div className={ui.cardBody}>
+                <ul className={ui.guideList}>
+                  <li>
+                    <strong>1. 어디가 문제인가 (원문 위치 특정)</strong>
+                    모호한 표현, 누락된 경계 조건(범위 초과·예외 처리), 주체 불명확 구절을 원문에서 정확히 짚어냅니다.
+                  </li>
+                  <li>
+                    <strong>2. 기존 확정 요구사항 상충 검사</strong>
+                    프로젝트에 이미 확정된 다른 요구사항과 충돌하는 조건이 있으면 즉시 상충 경고와 비교 원문을 띄웁니다.
+                  </li>
+                  <li>
+                    <strong>3. 프로젝트 도메인 용어 자동 정리</strong>
+                    새로운 약어·장비 용어를 감지해 프로젝트 용어사전에 자동으로 정리합니다.
+                  </li>
+                </ul>
+              </div>
+            </aside>
           </div>
 
           {saveError && (
-            <p className="lmsg err" style={{ maxWidth: 900 }}>
+            <p className="lmsg err" style={{ marginTop: 14 }}>
               {saveError}
             </p>
           )}
 
-          <div className="regfoot">
-            <button className="btn prim" onClick={onSubmit} disabled={saving}>
-              {saving ? "⏳ 등록 중…" : "등록하고 질문 확인"}
-            </button>
-            <button
-              className="btn"
-              onClick={() => router.push(`/projects/${projectId}/requirements`)}
-              disabled={saving}
-            >
-              취소
-            </button>
-            <span className="note">
-              등록하면 상태는 <b>접수</b>가 됩니다.
-            </span>
-          </div>
-
           {saving && (
-            <div className="loadstate">
-              <div className="loadbar">
-                <div className="spinner" />
-                <div>
-                  <div className="load-t">요구사항을 저장하고 AI가 초기 검토를 하고 있습니다…</div>
-                  <div className="load-sub">
-                    완료되면 접수 상태로 등록되고, 질문 화면에서 선택하거나 입력할 수 있으며, 새 용어는 용어사전에서 확인할 수 있습니다.
-                  </div>
-                </div>
+            <div className="ai-review-loading" role="status" style={{ marginTop: 16 }}>
+              <span className="ai-review-spinner" />
+              <div>
+                <b>요구사항을 저장하고 AI 초기 검토를 실행하고 있습니다…</b>
+                <p>완료되면 검토·수정 화면으로 자동 이동합니다.</p>
               </div>
             </div>
           )}
+
+          <footer className={ui.actionBar}>
+            <span className={ui.actionBarNote}>
+              등록하면 상태는 <strong>접수</strong>가 되며, AI 검토 화면으로 바로 이동합니다.
+            </span>
+            <div className={ui.headRight}>
+              <button
+                type="button"
+                className={ui.btn}
+                onClick={() => router.push(`/projects/${projectId}/requirements`)}
+                disabled={saving}
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                className={`${ui.btn} ${ui.btnPrimary}`}
+                onClick={onSubmit}
+                disabled={saving}
+              >
+                {saving ? "등록 및 AI 분석 중…" : "등록하고 AI 검토 시작 →"}
+              </button>
+            </div>
+          </footer>
         </main>
       </div>
     </div>
