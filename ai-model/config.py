@@ -11,6 +11,10 @@ class Settings:
     gemini_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
     gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
     timeout: float = field(default_factory=lambda: float(os.getenv("LLM_API_TIMEOUT", "90")))
+    batch_max_chars: int = field(default_factory=lambda: max(2000, int(os.getenv("LLM_BATCH_MAX_CHARS", "12000"))))
+    analyze_budget_seconds: float = field(default_factory=lambda: max(15.0, float(os.getenv("ANALYZE_BUDGET_SECONDS", "110"))))
+    provider_max_retries: int = field(default_factory=lambda: max(0, int(os.getenv("LLM_PROVIDER_RETRIES", "2"))))
+    max_tokens: int = field(default_factory=lambda: max(0, int(os.getenv("LLM_MAX_TOKENS", "0"))))
 
     def validate(self) -> None:
         if self.provider not in {"rule", "internal", "gemini"}:

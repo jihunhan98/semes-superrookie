@@ -89,11 +89,13 @@ export default function ArtifactsPage() {
     ])
       .then(([p, result, links]) => {
         if (!active) return;
+        const safeRows = Array.isArray(result) ? result : [];
+        const safeLinks = Array.isArray(links) ? links : [];
         setProject(p);
-        setRows(result);
-        setJiraLinks(links);
+        setRows(safeRows);
+        setJiraLinks(safeLinks);
         const confirmedId = Number(new URLSearchParams(window.location.search).get("confirmedReq"));
-        const index = result.flatMap((group) => group.issues.map(() => group.requirementId)).findIndex((id) => id === confirmedId);
+        const index = safeRows.flatMap((group) => group.issues.map(() => group.requirementId)).findIndex((id) => id === confirmedId);
         if (Number.isSafeInteger(confirmedId) && confirmedId > 0 && index >= 0) {
           setRecentlyConfirmed(confirmedId);
           setPage(Math.floor(index / PAGE_SIZE));

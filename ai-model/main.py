@@ -83,7 +83,14 @@ SETTINGS = Settings()
 SETTINGS.validate()
 PROVIDER = ({
     "rule": lambda: RuleProvider(),
-    "internal": lambda: InternalProvider(SETTINGS.internal_base, SETTINGS.internal_model, SETTINGS.internal_key, SETTINGS.timeout),
+    "internal": lambda: InternalProvider(
+        SETTINGS.internal_base,
+        SETTINGS.internal_model,
+        SETTINGS.internal_key,
+        SETTINGS.timeout,
+        max_retries=SETTINGS.provider_max_retries,
+        max_tokens=SETTINGS.max_tokens,
+    ),
     "gemini": lambda: GeminiProvider(SETTINGS.gemini_key, SETTINGS.gemini_model, SETTINGS.timeout),
 }[SETTINGS.provider])()
 
@@ -267,87 +274,211 @@ def types() -> dict:
 @app.post("/analyze", response_model=AnalyzeResponse)
 def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
     started = time.monotonic()
+    deadline = started + SETTINGS.analyze_budget_seconds
 
     if ANALYZE_DELAY > 0:
         time.sleep(ANALYZE_DELAY)
 
-    import review, intake
+    import concurrent.futures
+    import monitoring
+    import review
+    import intake
+
     glossary = [t.model_dump() for t in req.glossary]
     existing = [e.model_dump() for e in req.existing]
-    term_context = _user_msg(req.content, req.reason, req.existing)
-    if req.baseContent: term_context += "\n변경 전 본문 전체:\n" + req.baseContent
-    terms, term_status = intake.extract_terms(req.content, glossary, PROVIDER, _parse_json, term_context,
-                                             req.projectContext.model_dump() if req.projectContext else None)
-    effective_glossary = glossary + [dict(id=None, name=t['name'], definition=t['definition'], status='PENDING') for t in terms]
-    confirmed_definitions = "\n".join(t['definition'] for t in glossary if t['status']=='CONFIRMED')
-    findings = review.detect(req.content, existing, confirmed_definitions)
-    rule_invalid = any(len(f.target_span) > 500 for f in findings)
-    warnings = []
-    findings = [f for f in findings if len(f.target_span) <= 500]
-    engine, status, reviewed = "rule", "RULE_ONLY", 0
-    # Every batch contains the entire current document; no source is silently dropped.
-    batches, batch, size = [], [], len(req.content)
-    for row in existing:
-        if batch and size + len(row["content"]) > 40000:
-            batches.append(batch)
-            batch, size = [], len(req.content)
-        batch.append(row)
-        size += len(row["content"])
-    batches.append(batch)
-    if PROVIDER.enabled:
-        analysis_id = uuid.uuid4().hex[:12]
-        input_hash = hashlib.sha256(req.content.encode('utf-8')).hexdigest()[:12]
-        log.info('AI review started analysisId=%s inputHash=%s existingCount=%s batches=%s',
-                 analysis_id, input_hash, len(existing), len(batches))
-        targets = review.source_targets(req.content)
-        successes = 0
-        model_results = []
-        for batch_index, batch in enumerate(batches, 1):
-            try:
-                user = _review_user_msg(req.content, req.reason, batch, targets, req.baseContent)
-                user += intake.glossary_text(effective_glossary)
-                parsed = review.generate_findings(PROVIDER, _SYSTEM_PROMPT, user, _parse_json,
-                    lambda result: review.validate_findings(result, req.content, batch),
-                    diagnostic_context={'analysisId': analysis_id, 'batch': batch_index},
-                    prepare=lambda result: review.bind_source_targets(result, targets, req.content, batch))
-                validated = review.model_findings(parsed, req.content, batch)
-                findings.extend(validated)
-                model_results.extend(validated)
-                reviewed += len(batch)
-                successes += 1
-            except ProviderError as error:
-                warnings.append(error.code)
-                log.warning('AI review failed stage=%s code=%s upstreamStatus=%s; keeping rule results',error.stage,error.code,error.upstream_status)
-            except review.FindingValidationError as error:
-                findings.extend(error.findings)
-                warnings.append('INVALID_FINDING')
-                log.warning('AI review finding validation failed; keeping rule results analysisId=%s batch=%s existingCount=%s validFindings=%s rejectedChecks=%s codes=%s',
-                    analysis_id, batch_index, len(batch), len(error.findings), len(error.issues),
-                    ','.join(issue['code'] for issue in error.issues))
-            except (ValueError, TypeError, AttributeError):
-                warnings.append('INVALID_RESPONSE')
-                log.warning("AI review response validation failed; keeping rule results")
-            except TimeoutError:
-                warnings.append('TIMEOUT')
-                log.warning("AI review timed out; keeping rule results")
-            except Exception:
-                warnings.append('BATCH_FAILED')
-                log.warning("요구사항 검토 배치 실패; 규칙 검토 결과를 유지합니다.")
-        engine = PROVIDER.name if successes else "rule"
-        status = "COMPLETE" if successes == len(batches) else "PARTIAL"
-        log.info('AI review finished analysisId=%s status=%s acceptedBatches=%s/%s comparedCount=%s/%s warnings=%s',
-                 analysis_id, status, successes, len(batches), reviewed, len(existing), ','.join(warnings))
-        if status == "COMPLETE":
-            findings = model_results  # A successful contextual review supersedes mechanical fallback questions.
-    if rule_invalid and not PROVIDER.enabled:
-        status = "PARTIAL"
-        warnings.append("SOURCE_TOO_LONG")
-    findings = intake.attach_questions(review.dedupe(findings), effective_glossary)
-    import monitoring
-    comparisons, comparison_status = monitoring.compare(req.content, existing, PROVIDER, _parse_json, effective_glossary, req.baseContent)
-    return AnalyzeResponse(comparisons=comparisons, comparisonStatus=comparison_status, findings=[FindingOut(**f.to_dict()) for f in findings],
-        draftContent=req.content, engine=engine, scope="full-context",
-        elapsedMs=int((time.monotonic()-started)*1000), reviewStatus=status, reviewWarnings=list(dict.fromkeys(warnings)), reviewedCount=reviewed, terms=terms, termStatus=term_status)
+    provider = PROVIDER
+
+    # Run existing-requirement comparison concurrently with term extraction + contextual review
+    # so serial LLM calls do not stack past backend HTTP read timeout.
+    compare_executor = None
+    compare_future = None
+    if existing and provider.enabled:
+        compare_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        compare_future = compare_executor.submit(
+            monitoring.compare,
+            req.content,
+            existing,
+            provider,
+            _parse_json,
+            glossary,
+            req.baseContent,
+            max_batch_chars=SETTINGS.batch_max_chars,
+            deadline=deadline,
+        )
+
+    try:
+        term_context = _user_msg(req.content, req.reason, req.existing)
+        if req.baseContent:
+            term_context += "\n변경 전 본문 전체:\n" + req.baseContent
+        terms, term_status = intake.extract_terms(
+            req.content,
+            glossary,
+            provider,
+            _parse_json,
+            term_context,
+            req.projectContext.model_dump() if req.projectContext else None,
+        )
+        effective_glossary = glossary + [
+            dict(id=None, name=t["name"], definition=t["definition"], status="PENDING")
+            for t in terms
+        ]
+        confirmed_definitions = "\n".join(
+            t["definition"] for t in glossary if t["status"] == "CONFIRMED"
+        )
+        findings = review.detect(req.content, existing, confirmed_definitions)
+        rule_invalid = any(len(f.target_span) > 500 for f in findings)
+        warnings = []
+        findings = [f for f in findings if len(f.target_span) <= 500]
+        engine, status, reviewed = "rule", "RULE_ONLY", 0
+        # Every batch contains the entire current document; no source is silently dropped.
+        batch_limit = SETTINGS.batch_max_chars
+        batches, batch, size = [], [], len(req.content)
+        for row in existing:
+            if batch and size + len(row["content"]) > batch_limit:
+                batches.append(batch)
+                batch, size = [], len(req.content)
+            batch.append(row)
+            size += len(row["content"])
+        batches.append(batch)
+        if provider.enabled:
+            analysis_id = uuid.uuid4().hex[:12]
+            input_hash = hashlib.sha256(req.content.encode("utf-8")).hexdigest()[:12]
+            log.info(
+                "AI review started analysisId=%s inputHash=%s existingCount=%s batches=%s batchLimit=%s",
+                analysis_id,
+                input_hash,
+                len(existing),
+                len(batches),
+                batch_limit,
+            )
+            targets = review.source_targets(req.content)
+            successes = 0
+            total_units = 0
+            model_results = []
+
+            def run_review_batch(unit_batch, unit_label):
+                nonlocal successes, reviewed, total_units
+                total_units += 1
+                if time.monotonic() >= deadline and total_units > 1:
+                    warnings.append("TIMEOUT")
+                    log.warning(
+                        "AI review skipped batch=%s due to analyze time budget analysisId=%s",
+                        unit_label,
+                        analysis_id,
+                    )
+                    return
+                try:
+                    user = _review_user_msg(req.content, req.reason, unit_batch, targets, req.baseContent)
+                    user += intake.glossary_text(effective_glossary)
+                    parsed = review.generate_findings(
+                        provider,
+                        _SYSTEM_PROMPT,
+                        user,
+                        _parse_json,
+                        lambda result: review.validate_findings(result, req.content, unit_batch),
+                        diagnostic_context={"analysisId": analysis_id, "batch": unit_label},
+                        prepare=lambda result: review.bind_source_targets(result, targets, req.content, unit_batch),
+                    )
+                    validated = review.model_findings(parsed, req.content, unit_batch)
+                    findings.extend(validated)
+                    model_results.extend(validated)
+                    reviewed += len(unit_batch)
+                    successes += 1
+                except ProviderError as error:
+                    log.warning(
+                        "AI review failed stage=%s code=%s upstreamStatus=%s batch=%s batchSize=%s detail=%s; keeping rule results",
+                        error.stage,
+                        error.code,
+                        error.upstream_status,
+                        unit_label,
+                        len(unit_batch),
+                        str(error),
+                    )
+                    if (
+                        len(unit_batch) > 1
+                        and error.code in ("HTTP_400", "TIMEOUT")
+                        and time.monotonic() < deadline
+                    ):
+                        total_units -= 1
+                        mid = len(unit_batch) // 2
+                        run_review_batch(unit_batch[:mid], f"{unit_label}a")
+                        run_review_batch(unit_batch[mid:], f"{unit_label}b")
+                        return
+                    warnings.append(error.code)
+                except review.FindingValidationError as error:
+                    findings.extend(error.findings)
+                    warnings.append("INVALID_FINDING")
+                    log.warning(
+                        "AI review finding validation failed; keeping rule results analysisId=%s batch=%s existingCount=%s validFindings=%s rejectedChecks=%s codes=%s",
+                        analysis_id,
+                        unit_label,
+                        len(unit_batch),
+                        len(error.findings),
+                        len(error.issues),
+                        ",".join(issue["code"] for issue in error.issues),
+                    )
+                except (ValueError, TypeError, AttributeError):
+                    warnings.append("INVALID_RESPONSE")
+                    log.warning("AI review response validation failed; keeping rule results")
+                except TimeoutError:
+                    warnings.append("TIMEOUT")
+                    log.warning("AI review timed out; keeping rule results")
+                except Exception:
+                    warnings.append("BATCH_FAILED")
+                    log.warning("요구사항 검토 배치 실패; 규칙 검토 결과를 유지합니다.")
+
+            for batch_index, chunk in enumerate(batches, 1):
+                run_review_batch(chunk, str(batch_index))
+
+            engine = provider.name if successes else "rule"
+            status = "COMPLETE" if total_units > 0 and successes == total_units else "PARTIAL"
+            log.info(
+                "AI review finished analysisId=%s status=%s acceptedBatches=%s/%s comparedCount=%s/%s warnings=%s elapsedMs=%s",
+                analysis_id,
+                status,
+                successes,
+                total_units,
+                reviewed,
+                len(existing),
+                ",".join(warnings),
+                int((time.monotonic() - started) * 1000),
+            )
+            if status == "COMPLETE":
+                findings = model_results  # A successful contextual review supersedes mechanical fallback questions.
+        if rule_invalid and not provider.enabled:
+            status = "PARTIAL"
+            warnings.append("SOURCE_TOO_LONG")
+        findings = intake.attach_questions(review.dedupe(findings), effective_glossary)
+        if compare_future is not None:
+            comparisons, comparison_status = compare_future.result()
+        else:
+            comparisons, comparison_status = monitoring.compare(
+                req.content,
+                existing,
+                provider,
+                _parse_json,
+                effective_glossary,
+                req.baseContent,
+                max_batch_chars=SETTINGS.batch_max_chars,
+                deadline=deadline,
+            )
+        return AnalyzeResponse(
+            comparisons=comparisons,
+            comparisonStatus=comparison_status,
+            findings=[FindingOut(**f.to_dict()) for f in findings],
+            draftContent=req.content,
+            engine=engine,
+            scope="full-context",
+            elapsedMs=int((time.monotonic() - started) * 1000),
+            reviewStatus=status,
+            reviewWarnings=list(dict.fromkeys(warnings)),
+            reviewedCount=reviewed,
+            terms=terms,
+            termStatus=term_status,
+        )
+    finally:
+        if compare_executor is not None:
+            compare_executor.shutdown(wait=False)
 
 
 @app.post("/split", response_model=SplitResponse)

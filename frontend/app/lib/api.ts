@@ -69,13 +69,54 @@ export type ProjectInput = {
   description: string;
 };
 
+const AI_SLOW_PATH_RE = /\/(diff-analyze|split-preview|regenerate|confirm|clarify|artifacts\/)/;
+
+function timeoutForPath(path: string): number {
+  return AI_SLOW_PATH_RE.test(path) ? 190000 : 25000;
+}
+
+function combineTimeoutSignal(ms: number, external?: AbortSignal | null): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), ms);
+  const onExternalAbort = () => controller.abort(external?.reason);
+  if (external) {
+    if (external.aborted) controller.abort(external.reason);
+    else external.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      external?.removeEventListener("abort", onExternalAbort);
+    },
+  };
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${BACKEND}${path}`, {
-    ...options,
-    headers: { "Content-Type": "application/json", ...options.headers },
-  });
+  const { signal, cleanup } = combineTimeoutSignal(timeoutForPath(path), options.signal);
+  let res: Response;
+  try {
+    res = await fetch(`${BACKEND}${path}`, {
+      ...options,
+      signal,
+      headers: { "Content-Type": "application/json", ...options.headers },
+    });
+  } catch (err) {
+    cleanup();
+    const isTimeout =
+      (err instanceof DOMException && err.name === "TimeoutError") ||
+      (signal.aborted && !options.signal?.aborted);
+    if (isTimeout) {
+      throw new Error("요청 응답 시간이 초과되었습니다. AI 서버 또는 백엔드 상태를 확인하고 다시 시도해주세요.");
+    }
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    throw new Error("서버에 연결할 수 없습니다. 백엔드 실행 상태와 네트워크 연결을 확인해주세요.");
+  }
+  cleanup();
   if (!res.ok) {
-    let message = "요청이 실패했습니다.";
+    let message = `요청이 실패했습니다. (HTTP ${res.status})`;
     try {
       const data = await res.json();
       if (data?.message) message = data.message;

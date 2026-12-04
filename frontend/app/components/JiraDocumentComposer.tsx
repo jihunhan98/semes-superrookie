@@ -389,34 +389,57 @@ export default function JiraDocumentComposer({
         attachedDiagrams,
       });
 
-      const res = await fetch("/api/jira-test/issue", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          baseUrl: jiraConfig.baseUrl,
-          authType: jiraConfig.authType,
-          token: jiraConfig.token,
-          username: jiraConfig.username,
-          password: jiraConfig.password,
-          projectKey: jiraConfig.projectKey,
-          issueTypeId,
-          summary: model.summary.trim() || issueTitle,
-          description: payload.description,
-          extraFields: payload.extraFields,
-          attachments,
-          postAttachmentFields: payload.postAttachmentFields,
-          issueKey: action === "update" ? publishedDoc?.key : undefined,
-          parentKey: action === "create" && willLinkParent ? parentIssueKey ?? undefined : undefined,
-        }),
-      });
-      const data = await res.json();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), 45000);
+      let res: Response;
+      try {
+        res = await fetch("/api/jira-test/issue", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            baseUrl: jiraConfig.baseUrl,
+            authType: jiraConfig.authType,
+            token: jiraConfig.token,
+            username: jiraConfig.username,
+            password: jiraConfig.password,
+            projectKey: jiraConfig.projectKey,
+            issueTypeId,
+            summary: model.summary.trim() || issueTitle,
+            description: payload.description,
+            extraFields: payload.extraFields,
+            attachments,
+            postAttachmentFields: payload.postAttachmentFields,
+            issueKey: action === "update" ? publishedDoc?.key : undefined,
+            parentKey: action === "create" && willLinkParent ? parentIssueKey ?? undefined : undefined,
+          }),
+        });
+      } catch (fetchErr) {
+        clearTimeout(timer);
+        if (controller.signal.aborted) {
+          throw new Error("사내 Jira 응답 시간이 초과되었습니다(45초). 네트워크 상태를 확인하고 다시 시도해주세요.");
+        }
+        throw new Error(`사내 Jira 브리지에 연결하지 못했습니다: ${fetchErr instanceof Error ? fetchErr.message : String(fetchErr)}`);
+      }
+      clearTimeout(timer);
+
+      let data: Record<string, unknown> = {};
+      try {
+        data = (await res.json()) as Record<string, unknown>;
+      } catch {
+        throw new Error(`사내 Jira 응답을 해석하지 못했습니다 (HTTP ${res.status}). 잠시 후 다시 시도해주세요.`);
+      }
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || `Jira 업로드 실패 (HTTP ${res.status})`);
+        const rawErr = typeof data.error === "string" ? data.error : `Jira 업로드 실패 (HTTP ${res.status})`;
+        if (res.status === 401 || res.status === 403 || /HTTP 401|HTTP 403/.test(rawErr)) {
+          throw new Error(`Jira 인증 토큰(PAT)이 만료되었거나 권한이 없습니다. [프로젝트 설정]에서 Jira 연결을 다시 확인해주세요. (${rawErr})`);
+        }
+        throw new Error(rawErr);
       }
 
       const nextDoc: PublishedJiraDoc = {
-        key: data.key,
-        browseUrl: data.browseUrl,
+        key: String(data.key ?? ""),
+        browseUrl: String(data.browseUrl ?? ""),
         issueTypeId,
         issueTypeName: selectedType?.name || publishedDoc?.issueTypeName || "이슈",
         projectKey: jiraConfig.projectKey,
@@ -425,18 +448,18 @@ export default function JiraDocumentComposer({
       onPublished(nextDoc);
 
       const uploadedCount = Array.isArray(data.uploadedAttachments) ? data.uploadedAttachments.length : 0;
-      const serverWarnings: string[] = Array.isArray(data.warnings) ? data.warnings : [];
+      const serverWarnings: string[] = Array.isArray(data.warnings) ? (data.warnings as string[]) : [];
       const allWarnings = [...diagramRenderErrors, ...serverWarnings];
       const baseMsg =
         action === "update"
-          ? `${data.key}가 최신 상태로 덮어쓰기 업데이트되었습니다.`
-          : `Jira 이슈 ${data.key}가 생성되어 새 탭으로 열렸습니다.`;
+          ? `${nextDoc.key}가 최신 상태로 덮어쓰기 업데이트되었습니다.`
+          : `Jira 이슈 ${nextDoc.key}가 생성되어 새 탭으로 열렸습니다.`;
       const extraMsg = uploadedCount > 0 ? ` (다이어그램 이미지 ${uploadedCount}건 첨부·삽입 완료)` : "";
-      const warnMsg = allWarnings.length > 0 ? ` · 참고: ${allWarnings.join(" / ")}` : "";
+      const warnMsg = allWarnings.length > 0 ? ` · 참고: ${allWarnings.join(" / ")} (우측 '덮어쓰기 업데이트'로 첨부만 다시 시도할 수 있습니다)` : "";
       setNotice(`${baseMsg}${extraMsg}${warnMsg}`);
 
-      if (data.browseUrl) {
-        window.open(data.browseUrl, "_blank", "noopener,noreferrer");
+      if (nextDoc.browseUrl) {
+        window.open(nextDoc.browseUrl, "_blank", "noopener,noreferrer");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

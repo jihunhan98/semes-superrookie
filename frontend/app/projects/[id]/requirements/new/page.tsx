@@ -31,10 +31,13 @@ export default function RequirementNewPage() {
   const [requesterDept, setRequesterDept] = useState("");
   const [requesterName, setRequesterName] = useState("");
   const [files, setFiles] = useState<File[]>([]);
+  const [fileWarning, setFileWarning] = useState<string | null>(null);
+  const [draftRestored, setDraftRestored] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const draftStorageKey = Number.isFinite(projectId) ? `reqops:req-new-draft:${projectId}` : "";
 
   useEffect(() => {
     const user = getCurrentUser();
@@ -46,18 +49,68 @@ export default function RequirementNewPage() {
     getProject(projectId, user.id)
       .then((p) => {
         setProject(p);
-        setRequesterDept(user.dept ?? "");
-        setRequesterName(user.name);
+        let restored = false;
+        if (draftStorageKey) {
+          try {
+            const raw = window.localStorage.getItem(draftStorageKey);
+            if (raw) {
+              const saved = JSON.parse(raw) as { title?: string; content?: string; requesterDept?: string; requesterName?: string };
+              if (saved.title || saved.content) {
+                setTitle(saved.title ?? "");
+                setContent(saved.content ?? "");
+                setRequesterDept(saved.requesterDept ?? user.dept ?? "");
+                setRequesterName(saved.requesterName ?? user.name);
+                setDraftRestored(true);
+                restored = true;
+              }
+            }
+          } catch {
+            /* ignore broken localStorage */
+          }
+        }
+        if (!restored) {
+          setRequesterDept(user.dept ?? "");
+          setRequesterName(user.name);
+        }
       })
       .catch((err) => setError(err instanceof Error ? err.message : "프로젝트를 불러오지 못했습니다."));
-  }, [projectId, router]);
+  }, [projectId, router, draftStorageKey]);
+
+  useEffect(() => {
+    if (!draftStorageKey || !project) return;
+    try {
+      if (!title.trim() && !content.trim()) {
+        window.localStorage.removeItem(draftStorageKey);
+      } else {
+        window.localStorage.setItem(
+          draftStorageKey,
+          JSON.stringify({ title, content, requesterDept, requesterName }),
+        );
+      }
+    } catch {
+      /* ignore quota errors */
+    }
+  }, [draftStorageKey, project, title, content, requesterDept, requesterName]);
 
   function addFiles(incoming: File[]) {
     if (!incoming.length) return;
+    const rejected: string[] = [];
+    const valid: File[] = [];
+    for (const f of incoming) {
+      if (f.size === 0) {
+        rejected.push(`${f.name} (빈 파일)`);
+      } else if (f.size > 10 * 1024 * 1024) {
+        rejected.push(`${f.name} (10MB 초과)`);
+      } else {
+        valid.push(f);
+      }
+    }
+    setFileWarning(rejected.length ? `업로드 제외: ${rejected.join(", ")}` : null);
+    if (!valid.length) return;
     setFiles((prev) => {
       const seen = new Set(prev.map((f) => `${f.name}-${f.size}`));
       const next = [...prev];
-      for (const f of incoming) {
+      for (const f of valid) {
         const key = `${f.name}-${f.size}`;
         if (!seen.has(key)) {
           seen.add(key);
@@ -77,7 +130,7 @@ export default function RequirementNewPage() {
 
   async function onSubmit() {
     const user = getCurrentUser();
-    if (!user) return;
+    if (!user || saving) return;
     if (!title.trim() || !content.trim()) {
       setSaveError("요구사항 제목과 내용은 필수입니다.");
       return;
@@ -92,6 +145,13 @@ export default function RequirementNewPage() {
         requesterDept: requesterDept.trim(),
         requesterName: requesterName.trim(),
       });
+      if (draftStorageKey) {
+        try {
+          window.localStorage.removeItem(draftStorageKey);
+        } catch {
+          /* ignore */
+        }
+      }
       const failed: string[] = [];
       for (const file of files) {
         try {
@@ -216,7 +276,12 @@ export default function RequirementNewPage() {
                 </div>
 
                 <label className={ui.field}>
-                  <span className={ui.fieldLabel}>요구사항 내용 *</span>
+                  <span className={ui.fieldLabel} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span>요구사항 내용 *</span>
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: content.length > 15000 ? "#b45309" : "#64748b" }}>
+                      {content.length.toLocaleString()}자{draftRestored ? " · 임시저장 복원됨" : ""}
+                    </span>
+                  </span>
                   <AutoTextarea
                     className={`${ui.textarea} ${ui.docTextarea}`}
                     value={content}
@@ -225,6 +290,18 @@ export default function RequirementNewPage() {
                     disabled={saving}
                   />
                 </label>
+
+                {content.length > 15000 && (
+                  <p className="lmsg" role="status" style={{ marginTop: 8, marginBottom: 0 }}>
+                    요구사항 본문이 매우 깁니다({content.length.toLocaleString()}자). AI 분석 속도와 정확도를 높이려면 주제별로 나누어 등록하는 것을 권장합니다.
+                  </p>
+                )}
+
+                {fileWarning && (
+                  <p className="lmsg err" role="alert" style={{ marginTop: 8, marginBottom: 0 }}>
+                    {fileWarning}
+                  </p>
+                )}
 
                 <div
                   className={`${ui.dropzone} ${dragOver ? ui.dropzoneActive : ""}`}
