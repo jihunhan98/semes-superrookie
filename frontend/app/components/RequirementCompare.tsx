@@ -71,7 +71,7 @@ export default function RequirementCompare({ baseline, value, findings, onChange
       save(next,text); setNotice("선택한 적용을 되돌렸습니다.");
     } catch(e) {setNotice(e instanceof Error?e.message:"되돌리지 못했습니다.");} finally {setSaving(false);}
   }
-  async function keep() { if(!finding) return; setSaving(true); try { await onKeep(finding); setNotice("원문 유지 결정을 기록했습니다. 필수 확인 항목은 확정 시 고객 결정 근거가 필요합니다."); } catch(e) { setNotice(e instanceof Error?e.message:"결정을 저장하지 못했습니다."); } finally {setSaving(false);} }
+  async function keep() { if(!finding) return; setSaving(true); try { await onKeep(finding); setNotice("원문 유지 결정을 기록했습니다."); } catch(e) { setNotice(e instanceof Error?e.message:"결정을 저장하지 못했습니다."); } finally {setSaving(false);} }
   const slots=placeholders(value);
   return <section className="requirement-compare" aria-label="요구사항 좌우 비교">
     <div className="compare-toolbar"><div><b>원문과 확정될 본문 비교</b><span>제안을 선택한 뒤 적용하거나 원문을 유지하세요.</span></div><div className="compare-legend"><span>파랑: 적용·수정</span><span>주황: 입력 필요 {slots.length}곳</span></div></div>

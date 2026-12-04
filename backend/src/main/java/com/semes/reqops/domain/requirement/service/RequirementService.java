@@ -325,19 +325,20 @@ public class RequirementService {
         List<RequirementFinding> openBlocking = findingRepository.findByRequirementIdOrderByIdAsc(requirementId).stream()
                 .filter(f -> ReviewFindingTypes.normalize(f.getFindingType()) != null && "BLOCKING".equals(f.getSeverity()) && List.of("OPEN", "KEPT").contains(f.getResolutionState())).toList();
         String decisionReason = blankToNull(req.blockingDecisionReason());
-        if (!contentChanged && decisionReason == null) {
-            // Record the explicit decision to retain the previously agreed body;
-            // do not invent a meeting, contact, date, or new customer agreement.
-            decisionReason = "등록·기존 확정 본문을 변경하지 않고 유지했습니다.";
+        if (decisionReason == null) {
+            String consensusNote = consensus == null ? null : blankToNull(consensus.getNote());
+            if (consensusNote != null) {
+                decisionReason = consensusNote.length() > 1000 ? consensusNote.substring(0, 1000) : consensusNote;
+            } else if (!contentChanged) {
+                decisionReason = "등록·기존 확정 본문을 변경하지 않고 유지했습니다.";
+            } else {
+                decisionReason = "검토 완료 후 고객 합의 본문으로 확정했습니다.";
+            }
         }
         Map<Long, String> reasons = req.decisions() == null ? Map.of() : req.decisions().stream()
             .filter(d -> "ACCEPT_WITH_REASON".equals(d.action()) && blankToNull(d.reason()) != null)
             .collect(Collectors.toMap(com.semes.reqops.domain.requirement.dto.RequirementDto.FindingDecision::findingId,
                 com.semes.reqops.domain.requirement.dto.RequirementDto.FindingDecision::reason, (a, b) -> b));
-        if (openBlocking.stream().anyMatch(f -> !reasons.containsKey(f.getId())) && decisionReason == null) {
-            throw new ApiErrors.Conflict(
-                    "필수 확인 항목이 남아 있습니다. 본문을 수정해 다시 검토하거나 고객 결정 근거를 기록해주세요.");
-        }
         for (RequirementFinding finding : openBlocking) {
             finding.acceptWithReason();
             findingRepository.save(finding);

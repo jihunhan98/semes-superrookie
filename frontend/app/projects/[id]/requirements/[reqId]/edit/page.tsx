@@ -75,7 +75,6 @@ export default function RequirementEditPage() {
   const [agreedOn, setAgreedOn] = useState(today());
   const [agreement, setAgreement] = useState("");
   const [versionTitle, setVersionTitle] = useState("");
-  const [blockingDecisionReason, setBlockingDecisionReason] = useState<Record<number, string>>({});
 
   const operation = useRef(0);
   const pending = useRef(false);
@@ -100,7 +99,6 @@ export default function RequirementEditPage() {
       (choices[f.id].action === "APPLY" && !f.proposals?.[choices[f.id].proposalIndex ?? 0]),
   ).length;
   const decidedCount = reviewed ? findings.length : findings.length - unresolved;
-  const blocking = findings.filter((f) => f.severity === "BLOCKING" && (f.resolutionState === "OPEN" || f.resolutionState === "KEPT"));
 
   function accept(r: RequirementDetail, ref: RefinementView, restore = false) {
     setRequirement(r);
@@ -108,7 +106,6 @@ export default function RequirementEditPage() {
     setSelectedId(r.findings[0]?.id ?? null);
     setDirtyDraft(false);
     setManualDraft(null);
-    setBlockingDecisionReason({});
     let next: Record<number, ProposalDecision> = {};
     for (const f of r.findings) {
       if (f.resolutionState === "KEPT") next[f.id] = { findingId: f.id, action: "EXCLUDE" };
@@ -299,10 +296,6 @@ export default function RequirementEditPage() {
       setError("고객사·담당자, 합의일, 합의 내용, 변경 요약을 입력해주세요.");
       return;
     }
-    if (blocking.some((f) => !blockingDecisionReason[f.id]?.trim())) {
-      setError("기존 확정 요구사항과 상충하는 항목을 제외한 이유를 입력해주세요.");
-      return;
-    }
     pending.current = true;
     operation.current++;
     setBusy(true);
@@ -321,11 +314,6 @@ export default function RequirementEditPage() {
         content: draft,
         title: versionTitle.trim(),
         consensusId: consensus.consensus?.id,
-        decisions: blocking.map((f) => ({
-          findingId: f.id,
-          action: "ACCEPT_WITH_REASON",
-          reason: blockingDecisionReason[f.id].trim(),
-        })),
       });
       try {
         sessionStorage.removeItem(storageKey);
@@ -737,19 +725,6 @@ export default function RequirementEditPage() {
                   <span>합의 내용</span>
                   <textarea rows={4} value={agreement} disabled={busy} onChange={(e) => setAgreement(e.target.value)} />
                 </label>
-                {blocking.map((f) => (
-                  <label className="wide" key={f.id}>
-                    <span>필수 확인 항목 수용 근거 · {f.findingType}</span>
-                    <small>{f.reason}</small>
-                    <textarea
-                      value={blockingDecisionReason[f.id] ?? ""}
-                      maxLength={1000}
-                      disabled={busy}
-                      onChange={(e) => setBlockingDecisionReason((prev) => ({ ...prev, [f.id]: e.target.value }))}
-                      placeholder="기존 확정 요구사항과 상충하는 제안을 제외한 고객 합의 근거"
-                    />
-                  </label>
-                ))}
                 <label className="wide">
                   <span>변경 요약 · 버전 이력 제목</span>
                   <input
