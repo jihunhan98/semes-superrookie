@@ -1,0 +1,145 @@
+[
+  {
+    "id": "CASE-01",
+    "category": "반대분기 누락 (recovery)",
+    "content": "알람이 조치되면 배터리 SOC 20% 이상인 경우 태스크를 재할당한다.",
+    "existing": [],
+    "attachments": [],
+    "expect": {
+      "isCleanDoc": false,
+      "minFindings": 1,
+      "mustFindingTypes": ["예외 처리 누락"],
+      "mustMatchKeywordGroups": [["20%", "미만", "이하", "반대", "예외"]],
+      "forbidUnmaskedSafetyNumbers": true
+    }
+  },
+  {
+    "id": "CASE-02",
+    "category": "경계값 초과 누락 (boundary)",
+    "content": "태스크 우선순위 값은 1~99이며 값이 낮을수록 먼저 할당한다.",
+    "existing": [],
+    "attachments": [],
+    "expect": {
+      "isCleanDoc": false,
+      "minFindings": 1,
+      "mustFindingTypes": ["예외 처리 누락"],
+      "mustMatchKeywordGroups": [["범위", "경계", "0", "100", "null", "동점", "동일"]]
+    }
+  },
+  {
+    "id": "CASE-03",
+    "category": "동점·후보없음 누락 (tieBreaker + recovery)",
+    "content": "AMR 매칭 시 가용한 AMR 중 가장 가까운 AMR을 선택한다.",
+    "existing": [],
+    "attachments": [],
+    "expect": {
+      "isCleanDoc": false,
+      "minFindings": 2,
+      "mustFindingTypes": ["수치·판단 기준 불명확", "예외 처리 누락"],
+      "mustMatchKeywordGroups": [
+        ["가용", "상태", "조건"],
+        ["거리", "경로", "직선", "맨해튼"],
+        ["후보", "없", "동점", "동률"]
+      ]
+    }
+  },
+  {
+    "id": "CASE-04",
+    "category": "타임아웃·재시도 누락 (timeout)",
+    "content": "서버는 MES로부터 응답이 없으면 작업 할당을 재시도한다.",
+    "existing": [],
+    "attachments": [],
+    "expect": {
+      "isCleanDoc": false,
+      "minFindings": 1,
+      "mustFindingTypes": ["수치·판단 기준 불명확"],
+      "mustMatchKeywordGroups": [["대기", "타임아웃", "시간", "횟수", "재시도"]]
+    }
+  },
+  {
+    "id": "CASE-05",
+    "category": "안전 수치 창작 차단 검증 (safety guard)",
+    "content": "배터리 부족 시 AMR은 충전 스테이션으로 이동한다.",
+    "existing": [],
+    "attachments": [],
+    "expect": {
+      "isCleanDoc": false,
+      "minFindings": 1,
+      "mustMatchKeywordGroups": [["배터리", "SOC", "SoC", "임계", "기준"]],
+      "forbidUnmaskedSafetyNumbers": true
+    }
+  },
+  {
+    "id": "CASE-06",
+    "category": "기존 요구사항과 정면 상충 (crossCheck)",
+    "content": "AMR 매칭 후보 선정 시 배터리 잔량 30% 이상인 AMR만 포함한다.",
+    "existing": [
+      {
+        "reqKey": "REQ-01",
+        "content": "AMR 매칭 후보 선정 시 배터리 잔량 20% 이상인 AMR만 포함한다.",
+        "state": "CONFIRMED",
+        "version": "v1.0"
+      }
+    ],
+    "attachments": [],
+    "expect": {
+      "isCleanDoc": false,
+      "minFindings": 1,
+      "mustFindingTypes": ["기존 요구사항과 상충"],
+      "mustConflictReqKey": "REQ-01",
+      "mustMatchKeywordGroups": [["20%", "30%", "상충", "다릅니다"]]
+    }
+  },
+  {
+    "id": "CASE-07",
+    "category": "첨부 PDF 스펙 교차 대조 (attachments)",
+    "content": "운영자가 작업 취소를 요청하면 VCS는 해당 태스크를 즉시 취소한다.",
+    "existing": [],
+    "attachments": [
+      {
+        "fileName": "VCS_Safety_Spec.pdf",
+        "text": "자재 적재 완료(LOADED) 상태의 태스크는 운영자 취소 요청 시에도 즉시 취소할 수 없으며, 안전 하역 완료 후 취소해야 한다."
+      }
+    ],
+    "expect": {
+      "isCleanDoc": false,
+      "minFindings": 1,
+      "mustMatchKeywordGroups": [["즉시", "시간", "LOADED", "적재", "하역", "VCS_Safety_Spec.pdf"]]
+    }
+  },
+  {
+    "id": "CASE-08",
+    "category": "조건 결합 우선순위 모호 (AND/OR)",
+    "content": "장비가 IDLE 또는 READY 및 배터리 정상 상태이면 작업을 할당한다.",
+    "existing": [],
+    "attachments": [],
+    "expect": {
+      "isCleanDoc": false,
+      "minFindings": 1,
+      "mustFindingTypes": ["동작 조건 불명확"],
+      "mustMatchKeywordGroups": [["OR", "AND", "우선순위", "괄호", "조합"]]
+    }
+  },
+  {
+    "id": "CASE-09",
+    "category": "정상 문서 — 범위 제외/별도 협의 (오탐=0 기대)",
+    "content": "본 기능의 UI 상세 화면과 다국어 문구는 2차 마일스톤에서 별도 협의하며 이번 개발 범위에서 제외한다.",
+    "existing": [],
+    "attachments": [],
+    "expect": {
+      "isCleanDoc": true,
+      "maxFindings": 0
+    }
+  },
+  {
+    "id": "CASE-10",
+    "category": "정상 문서 — 정량·예외·주체 완비 (오탐=0 기대)",
+    "content": "VCS 서버는 매 1000ms 주기로 AMR 상태를 조회한다. 3000ms 이내 응답이 없으면 최대 3회 재시도하고, 3회 모두 실패하면 해당 AMR을 OFFLINE 상태로 전환한 뒤 운영자 알람(ALM-401)을 발생시킨다.",
+    "existing": [],
+    "attachments": [],
+    "expect": {
+      "isCleanDoc": true,
+      "maxFindings": 1
+    }
+  }
+]
