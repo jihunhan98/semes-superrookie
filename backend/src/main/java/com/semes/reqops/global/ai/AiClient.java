@@ -93,7 +93,14 @@ public class AiClient {
 
     public AiAnalyzeDto.Response analyzeWithGlossary(String content, String base, String reason,
             List<AiAnalyzeDto.Existing> existing, List<AiAnalyzeDto.GlossaryTerm> glossary, AiAnalyzeDto.ProjectContext project) {
-        return call(new AiAnalyzeDto.Request(content, base, reason, existing, glossary, project), content);
+        return analyzeWithGlossary(content, base, reason, existing, glossary, project, List.of());
+    }
+
+    public AiAnalyzeDto.Response analyzeWithGlossary(String content, String base, String reason,
+            List<AiAnalyzeDto.Existing> existing, List<AiAnalyzeDto.GlossaryTerm> glossary,
+            AiAnalyzeDto.ProjectContext project, List<AiAnalyzeDto.Attachment> attachments) {
+        List<AiAnalyzeDto.Attachment> safeAttachments = attachments == null ? List.of() : attachments;
+        return call(new AiAnalyzeDto.Request(content, base, reason, existing, glossary, project, safeAttachments), content);
     }
 
     /**

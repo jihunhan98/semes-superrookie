@@ -11,9 +11,11 @@ public final class AiAnalyzeDto {
     public record GlossaryTerm(Long id, String name, String definition, String status) {}
     public record TermCandidate(String name, String definition, String quote) {}
     public record ProjectContext(String name, String description) {}
-    public record Request(String content, String baseContent, String reason, List<Existing> existing, List<GlossaryTerm> glossary, ProjectContext projectContext) {
-        public Request(String content,String baseContent,String reason,List<Existing> existing,List<GlossaryTerm> glossary){this(content,baseContent,reason,existing,glossary,null);}
-        public Request(String content,String baseContent,String reason,List<Existing> existing){this(content,baseContent,reason,existing,List.of(),null);}
+    public record Attachment(String fileName, String text) {}
+    public record Request(String content, String baseContent, String reason, List<Existing> existing, List<GlossaryTerm> glossary, ProjectContext projectContext, List<Attachment> attachments) {
+        public Request(String content,String baseContent,String reason,List<Existing> existing,List<GlossaryTerm> glossary,ProjectContext projectContext){this(content,baseContent,reason,existing,glossary,projectContext,List.of());}
+        public Request(String content,String baseContent,String reason,List<Existing> existing,List<GlossaryTerm> glossary){this(content,baseContent,reason,existing,glossary,null,List.of());}
+        public Request(String content,String baseContent,String reason,List<Existing> existing){this(content,baseContent,reason,existing,List.of(),null,List.of());}
     }
     public record Proposal(String label, String operation, String before, String after,
                            Integer start, Integer end, boolean needsInput) {}

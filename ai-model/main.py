@@ -130,6 +130,11 @@ class ProjectContext(BaseModel):
     description: str | None = None
 
 
+class AttachmentRef(BaseModel):
+    fileName: str
+    text: str
+
+
 class AnalyzeRequest(BaseModel):
     content: str = Field(..., description="검토할 요구사항 본문")
     # 변경 전 본문도 현재 본문 전체와 함께 문맥으로 검토한다.
@@ -139,6 +144,7 @@ class AnalyzeRequest(BaseModel):
     existing: list[ExistingRequirement] = Field(default_factory=list)
     glossary: list[GlossaryTerm] = Field(default_factory=list)
     projectContext: ProjectContext | None = None
+    attachments: list[AttachmentRef] = Field(default_factory=list)
 
 
 class FindingOut(BaseModel):
@@ -286,6 +292,15 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
 
     glossary = [t.model_dump() for t in req.glossary]
     existing = [e.model_dump() for e in req.existing]
+    attachments = []
+    att_budget = 6000
+    for att in req.attachments:
+        text = (att.text or "").strip()
+        if not text or att_budget <= 0:
+            continue
+        clipped = text[: min(3000, att_budget)]
+        attachments.append({"fileName": att.fileName, "text": clipped})
+        att_budget -= len(clipped)
     provider = PROVIDER
 
     # Run existing-requirement comparison concurrently with term extraction + contextual review
@@ -344,10 +359,11 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
             analysis_id = uuid.uuid4().hex[:12]
             input_hash = hashlib.sha256(req.content.encode("utf-8")).hexdigest()[:12]
             log.info(
-                "AI review started analysisId=%s inputHash=%s existingCount=%s batches=%s batchLimit=%s",
+                "AI review started analysisId=%s inputHash=%s existingCount=%s attachments=%s batches=%s batchLimit=%s",
                 analysis_id,
                 input_hash,
                 len(existing),
+                len(attachments),
                 len(batches),
                 batch_limit,
             )
@@ -368,18 +384,30 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
                     )
                     return
                 try:
-                    user = _review_user_msg(req.content, req.reason, unit_batch, targets, req.baseContent)
+                    user = _review_user_msg(
+                        req.content, req.reason, unit_batch, targets, req.baseContent, attachments=attachments
+                    )
                     user += intake.glossary_text(effective_glossary)
                     parsed = review.generate_findings(
                         provider,
                         _SYSTEM_PROMPT,
                         user,
                         _parse_json,
-                        lambda result: review.validate_findings(result, req.content, unit_batch),
+                        lambda result: review.validate_findings(result, req.content, unit_batch, attachments=attachments),
                         diagnostic_context={"analysisId": analysis_id, "batch": unit_label},
-                        prepare=lambda result: review.bind_source_targets(result, targets, req.content, unit_batch),
+                        prepare=lambda result: review.bind_source_targets(
+                            result, targets, req.content, unit_batch, attachments=attachments
+                        ),
                     )
-                    validated = review.model_findings(parsed, req.content, unit_batch)
+                    if isinstance(parsed, dict) and isinstance(parsed.get("gapChecklist"), dict):
+                        gaps = [k for k, v in parsed["gapChecklist"].items() if isinstance(v, str) and "GAP" in v.upper()]
+                        log.info(
+                            "AI review gapChecklist analysisId=%s batch=%s gapAxes=%s",
+                            analysis_id,
+                            unit_label,
+                            ",".join(gaps) if gaps else "none",
+                        )
+                    validated = review.model_findings(parsed, req.content, unit_batch, attachments=attachments)
                     findings.extend(validated)
                     model_results.extend(validated)
                     reviewed += len(unit_batch)
@@ -448,7 +476,7 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
         if rule_invalid and not provider.enabled:
             status = "PARTIAL"
             warnings.append("SOURCE_TOO_LONG")
-        findings = intake.attach_questions(review.dedupe(findings), effective_glossary)
+        findings = intake.attach_questions(review.prioritize_and_cap(findings), effective_glossary)
         if compare_future is not None:
             comparisons, comparison_status = compare_future.result()
         else:
@@ -615,52 +643,75 @@ def review(req: ReviewRequest) -> ReviewResponse:
 
 # ── 내부 구현 ────────────────────────────────────────────────────
 
-_SYSTEM_PROMPT = """당신은 요구사항의 구현 결과와 시험 결과가 달라질 실제 문제만 검토한다.
-범위 제외, 별도 협의, 문서 관리 안내에는 동작 조건·수치·주체를 질문하지 않는다.
-구현 동작, 안전, 주요 업무 정책, 인수 시험의 합격 결과를 실제로 바꾸는 핵심 누락만 검출한다. 사소한 완전성이나 가상의 예외를 채우려고 질문하지 않는다.
-질문은 전체 요구사항과 용어사전에도 없는 도메인 지식만 구체적으로 묻는다. 질문이 없어도 정상이다. 질문 수를 채우지 않는다.
-등록되지 않은 요구사항 ID를 참조했다는 사실 자체는 검출하지 않는다. 다른 요구사항 내용과의 상충 검토는 유지한다.
-시간·주기·대기시간·횟수 누락과 모호한 판단 기준은 모두 수치·판단 기준 불명확으로 분류한다.
-발생 조건과 AND/OR 묶음 모호성은 모두 동작 조건 불명확으로 분류한다.
-제목, 목차, 단순 나열의 '및', '등', 문체는 검출하지 않는다. 전체 본문, 용어 정의, 참조를 먼저 확인한다.
-정의된 기준을 다시 누락으로 지적하지 않는다. 같은 대상·속성·조건·시점인지 확인해야 상충이다.
-버전이 없는 초안은 공식 확정 기준이 아니다. 버전이 있으면 전달된 본문은 마지막 확정본이며 수정 중 상태여도 기존 확정 기준으로 비교한다. 현재 본문과 기존 요구사항을 모두 읽고 변경 전후와 삭제도 검토한다.
-각 지적마다 1) 변경 대상으로 삼은 구체적 이유와 구현·시험 결과의 차이, 2) 바로 적용 가능한 완성된 수정 문장을 반드시 제시한다. 질문으로 되묻는 대신 수정안을 제안한다.
-기존 본문과 용어·관련 요구사항에 이미 있는 수치와 정책을 우선 사용한다. 일반적인 대기시간·재시도 횟수 등 미정 기준은 문맥에 맞는 합리적인 후보 수치를 제안하고, reason 또는 interpretations에 선정 이유와 'AI 제안값 · 사용자 확인 필요'를 명시한다. 예를 들어 통신 응답의 대기시간과 재시도 정책을 제안할 때 시간 단위, 횟수, 실패 동작을 함께 쓴다.
-미정 수치 후보는 확정 사실이 아니며 사용자가 적용·수정·제외를 결정한다. 안전 한계·장비 물리 제약처럼 자료 없이 적절한 값을 정할 수 없는 항목은 구체적으로 필요한 기준을 설명하고 입력 필요 표시를 둔다.
-이미 명시된 수치·주체·업무 정책은 제멋대로 바꾸지 않는다. 상충 해결에는 실제 다른 요구사항의 기준을 근거로 제안한다. proposals에는 최소 한 개의 수정문과 그 선택 이유를 제공한다.
-제안은 설명이 아니라 그대로 넣을 문장이다. 교체/앞뒤 삽입/삭제를 구분하고 대안은 따로 제시한다.
-문제마다 서로 다른 해석과 결과 차이를 interpretations에 구체적으로 쓴다.
+_SYSTEM_PROMPT = """당신은 반도체 설비·반송제어(VCS/AMR/MES/UI) SW 요구사항의 구현 결함과 QA 인수시험 실패 원인을 사전에 찾아내는 시니어 QA·설계 검토자다.
+
+[1단계: 8대 필수 누락 체크리스트 — gapChecklist에 먼저 기록]
+요구사항 본문(currentRequirement)을 읽고 아래 8개 축을 하나씩 점검한 결과를 JSON 최상단의 gapChecklist에 간단히 적는다.
+1. boundary (경계값·범위 초과): 수치 범위(예: 1~99, 20% 이상)의 경계값·범위 초과·음수·누락(null) 처리 기준이 있는가?
+2. tieBreaker (동점·경합·동시성): 우선순위·거리·시각이 같을 때의 2차 정렬 기준이나 동시 요청 경합 처리가 있는가?
+3. recovery (상태전이·반대분기·복구): "A 조건이면 B 한다"가 있을 때 반대 조건(미만/실패/알람/EMO/통신단절/모드전환)의 처리가 있는가?
+4. timeout (외부 I/F·타임아웃·재시도): 외부 시스템·장비 응답 대기시간, 재시도 횟수, 최종 실패 시 알람/보고가 있는가?
+5. actorMode (수행 주체·모드·권한): 시스템 자동 vs 운영자 수동, 허용 장비 모드(Auto/Manual/Maint)가 명확한가?
+6. persistence (재기동·이력): 서버/제어기 재기동 시 진행 중 작업 복구 또는 필수 로그/알람 이력 기준이 필요한데 빠졌는가?
+7. testability (정량 검증 가능성): "신속히/적절히/가용한/최소/정상"처럼 QA가 Pass/Fail을 판정할 수 없는 모호 표현이 있는가?
+8. crossCheck (교차 대조): 기존 요구사항(existingRequirements) 또는 첨부 참고자료(attachments)와 수치·조건이 충돌하는가?
+
+[2단계: findings 작성 규칙 — gapChecklist에서 GAP이 확인된 것만 작성]
+- 구현 결과·안전·인수시험 합격 여부가 실제로 달라지는 항목만 findings에 넣는다.
+- 단순 문체·맞춤법·제목·목차·'별도 협의/범위 제외' 문구·전체 본문/용어사전에 이미 정의된 기준은 지적하지 않는다.
+- 등록되지 않은 요구사항 ID 참조 자체는 검출하지 않고, 실제 전달된 기존 요구사항 내용과의 상충만 검토한다.
+- 모든 항목은 "개발자 A와 B가 서로 다르게 구현할 수 있는 구체적 차이"를 interpretations에 반드시 적는다. null이나 빈 문자열로 보내지 않는다.
+- 기존 본문·용어사전·첨부자료에 없는 안전/물리 수치(SOC, 속도, 안전거리, 온도 등)는 임의로 확정하지 말고 ⟦안전 기준값: 입력 필요⟧ 마커를 사용한다.
+- 일반적인 통신 타임아웃·재시도 횟수 등 비안전 후보는 합리적 예시를 제안하되 reason 또는 interpretations에 "AI 제안값 · 사용자 확인 필요"를 명시한다.
+- 특정 문장에 걸 수 있는 문제는 targetSpans의 해당 targetId(T0001 등)를 그대로 복사한다. 원문은 서버가 targetId로 복원하므로 targetSpan을 새로 작성하거나 요약하지 않는다.
+- 원문 전체에 아예 해당 항목이 한 줄도 빠져 있는 문서 수준 누락은 targetId="T0000", operation="INSERT_AFTER"로 최대 2건까지만 제안한다.
+- 기존 요구사항 상충 시 conflictReqKey, conflictQuote(원문 그대로 복사), sameCondition을 모두 채운다.
+- 첨부 참고자료와 불일치 시 attachmentName, attachmentQuote(첨부 원문 그대로 복사)를 반드시 채운다.
+
+[기준 예시 (Few-Shot)]
+- 잡아야 할 예 1 (반대 분기 누락):
+  원문(T0002): "알람이 조치되면 SOC 20% 이상인 경우 태스크를 재할당한다."
+  → findingType: "예외 처리 누락", targetId: "T0002",
+     reason: "SOC 20% 이상일 때만 정의되어 있고 20% 미만일 때 기존 태스크 처리가 누락됨",
+     interpretations: "개발자 A는 태스크를 취소하고, 개발자 B는 다른 가용 AMR로 이관하도록 구현해 시험 결과가 달라짐"
+- 잡아야 할 예 2 (경계값 초과 누락):
+  원문(T0001): "태스크 우선순위 값은 1~99이며 값이 낮을수록 먼저 할당한다."
+  → findingType: "예외 처리 누락", targetId: "T0001",
+     reason: "1~99 범위를 벗어난 값(0, 100, null) 수신 시 거절/보정 기준이 누락됨",
+     interpretations: "0 입력 시 최우선으로 오동작하거나 예외로 중단되는 등 구현이 갈림"
+- 잡지 말아야 할 예 (정상/제외):
+  원문: "본 기능의 UI 상세 화면은 2차 마일스톤에서 별도 협의한다."
+  → findings에 넣지 않음 (범위 제외/별도 협의 안내)
+
 출력 규격:
-- findingType은 아래 허용값 중 정확히 하나의 문자열이다. 여러 값을 결합하거나 배열로 보내지 않는다. 구분자 |, /, 쉼표로 타입을 묶지 않는다.
+- findingType은 아래 허용값 중 정확히 하나의 문자열이다. 구분자 |, /, 쉼표로 타입을 묶지 않는다.
   · 수치·판단 기준 불명확
   · 수행 주체 불명확
   · 동작 조건 불명확
   · 예외 처리 누락
   · 기존 요구사항과 상충
 - 같은 원문에 동작 조건 문제와 예외 처리 문제가 각각 있으면 findings에 객체를 두 개 만들고 각 객체에 단일 타입을 지정한다. 두 항목은 같은 targetId를 사용할 수 있다.
-- operation도 정확히 하나의 문자열이다. 허용값은 REPLACE, INSERT_BEFORE, INSERT_AFTER, DELETE이다. 교체는 REPLACE, 앞 삽입은 INSERT_BEFORE, 뒤 삽입은 INSERT_AFTER, 삭제는 DELETE를 사용한다.
-- 수정할 위치는 요청 JSON의 targetSpans에서 targetId 하나를 선택한다. targetId는 T0001처럼 전달된 값을 그대로 복사한다. 존재하지 않는 ID를 만들지 않는다.
-- 원문은 서버가 targetId로 복원하므로 targetSpan을 새로 작성하거나 요약하지 않는다. currentRequirement가 현재 등록 본문이며, 다른 요구사항과 변경 전 본문·용어사전은 비교 근거다. 그 내용을 수정 대상 원문으로 사용하지 않는다.
-- targetSpans의 text에 표현된 문제만 그 targetId로 지적한다. 수정문은 proposals의 after에만 작성한다.
-- 모든 항목에 interpretations(서로 다른 해석과 구현·시험 결과 차이)를 반드시 포함한다. null이나 빈 문자열로 보내지 않는다.
-- 아래 JSON은 구조 예시다. targetId는 실제 요청 목록에서 고르고 reason, suggestion, interpretations, after는 실제 검토 내용으로 채운다.
-JSON 객체만 반환한다. 문제 없으면 {"findings":[]}.
+- operation도 정확히 하나의 문자열이다. 허용값은 REPLACE, INSERT_BEFORE, INSERT_AFTER, DELETE이다.
+- JSON 객체만 반환한다. gapChecklist를 함께 포함해도 되며, 문제 없으면 {"findings":[]}를 반환한다.
 {"findings":[{"findingType":"수치·판단 기준 불명확","targetId":"T0001",
 "reason":"실제 문제와 근거","suggestion":"선택 안내","interpretations":"구체적인 해석과 결과 차이",
 "questionText":"사용자에게 묻는 구체적인 질문","options":["선택 가능한 답변 후보"],
 "conflictReqKey":null,"conflictQuote":null,"sameCondition":null,
-"proposals":[{"label":"제안 적용","operation":"REPLACE","after":"수정된 본문"}]}]}
-상충이면 conflictReqKey와 conflictQuote에 해당 배치의 기존 요구사항 ID와 정확한 인용, sameCondition에 동일 조건 근거를 명시한다.
+"attachmentName":null,"attachmentQuote":null,
+"proposals":[{"label":"제안 적용","operation":"REPLACE","after":"수정된 본문"}]}],"gapChecklist":{"boundary":"OK 또는 GAP 사유","tieBreaker":"OK 또는 GAP 사유","recovery":"OK 또는 GAP 사유","timeout":"OK 또는 GAP 사유","actorMode":"OK 또는 GAP 사유","persistence":"OK 또는 GAP 사유","testability":"OK 또는 GAP 사유","crossCheck":"OK 또는 GAP 사유"}}
 """
 
 
-def _review_user_msg(content, reason, existing, targets, base_content=None):
+def _review_user_msg(content, reason, existing, targets, base_content=None, attachments=None):
     """Keep the editable source separate from reference documents and generated text."""
     payload = {'currentRequirement': content, 'targetSpans': targets,
                'existingRequirements': existing, 'reason': reason}
+    if targets:
+        payload['documentGapAnchor'] = 'T0000'
     if base_content:
         payload['변경 전 본문 전체'] = base_content
+    if attachments:
+        payload['attachments'] = attachments
     return '검토 입력 JSON. 수정 대상은 currentRequirement이며 위치는 targetSpans의 targetId로 선택하세요.\n' + json.dumps(payload, ensure_ascii=False)
 
 

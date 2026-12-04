@@ -97,9 +97,32 @@ def source_targets(content):
     return targets
 
 
-def bind_source_targets(raw, targets, content=None, existing=None):
+SAFETY_RE = re.compile(r'(?:SOC|SoC|배터리|전압|전류|속도|하중|온도|안전거리|비상정지|EMO|인터락|충돌방지)')
+STYLE_NIT_RE = re.compile(r'(?:맞춤법|띄어쓰기|오탈자|문체가|문장이\s*어색|가독성|매끄럽게|간결하게\s*다듬)')
+TECH_SIGNAL_RE = re.compile(r'(?:예외|오류|에러|충돌|상충|범위|경계|기준|조건|동작|타임아웃|대기|수치|모드|권한|복구|재시도|누락|알람|취소|이관|첨부|불일치|재기동|동률|동시)')
+DOC_GAP_PREFIX = '[문서 전체 누락] '
+
+
+def _snap_attachment_quote(quote, text: str) -> str | None:
+    if not isinstance(quote, str) or not quote.strip() or not isinstance(text, str) or not text:
+        return None
+    if quote in text:
+        return quote
+    stripped = quote.strip().strip('"\'“”‘’')
+    if stripped and stripped in text:
+        return stripped
+    tokens = re.findall(r'\S+', stripped)
+    if not tokens:
+        return None
+    pattern = r'\s+'.join(re.escape(tok) for tok in tokens)
+    match = re.search(pattern, text)
+    return text[match.start():match.end()] if match else None
+
+
+def bind_source_targets(raw, targets, content=None, existing=None, attachments=None):
     """Resolve only known IDs to exact source text; never fuzzy-match model prose."""
     source = {row['targetId']: row['text'] for row in targets}
+    last_target_text = targets[-1]['text'] if targets else ''
     rows, row_indices, issues = [], [], []
     for index, row in enumerate(raw['findings'], 1):
         if not isinstance(row, dict) or 'targetId' not in row:
@@ -107,6 +130,23 @@ def bind_source_targets(raw, targets, content=None, existing=None):
             row_indices.append(index)
             continue
         target_id = row['targetId']
+        if target_id == 'T0000' and last_target_text:
+            # Document-level omission anchor: safely append after the last non-empty span.
+            fixed_proposals = []
+            for p in (row.get('proposals') or [])[:4]:
+                if isinstance(p, dict) and isinstance(p.get('after'), str) and p['after'].strip():
+                    after_text = p['after']
+                    if not after_text.startswith('\n'):
+                        after_text = '\n' + after_text.lstrip()
+                    fixed_proposals.append(dict(p, operation='INSERT_AFTER', after=after_text))
+            reason_text = str(row.get('reason') or '')
+            if reason_text and not reason_text.startswith(DOC_GAP_PREFIX):
+                reason_text = DOC_GAP_PREFIX + reason_text
+            rows.append(dict(row, targetSpan=last_target_text, reason=reason_text,
+                             proposals=fixed_proposals if fixed_proposals else (row.get('proposals') or []),
+                             _docGap=True))
+            row_indices.append(index)
+            continue
         if not isinstance(target_id, str) or target_id not in source:
             issues.append({'findingIndex': index, 'code': 'TARGET_ID_UNKNOWN', 'field': 'targetId',
                            'targetId': _preview(target_id), 'availableTargetCount': len(source)})
@@ -117,8 +157,8 @@ def bind_source_targets(raw, targets, content=None, existing=None):
         valid = []
         if content is not None:
             try:
-                validate_findings({'findings': rows}, content, existing or [])
-                valid = model_findings({'findings': rows}, content, existing or [])
+                validate_findings({'findings': rows}, content, existing or [], attachments=attachments)
+                valid = model_findings({'findings': rows}, content, existing or [], attachments=attachments)
             except FindingValidationError as error:
                 valid = error.findings
                 issues.extend(dict(issue, findingIndex=row_indices[issue['findingIndex'] - 1]) for issue in error.issues)
@@ -144,7 +184,7 @@ def _target_mismatch_details(span, content):
     # Diagnostic comparisons only: they never change matching or acceptance.
     compact = lambda text: re.sub(r'\s+', '', text)
     match = SequenceMatcher(None, span[:500], content[:20000]).find_longest_match()
-    start = max(0, match.b - match.a)
+    start = max(match.b - match.a, 0)
     return {
         'targetSpanPreview': _preview(span),
         'closestSourcePreview': _preview(content[start:start + min(len(span) + 40, 220)]),
@@ -154,7 +194,7 @@ def _target_mismatch_details(span, content):
     }
 
 
-def _model_filter_details(row, content, existing):
+def _model_filter_details(row, content, existing, attachments=None):
     """Describe the existing model_findings guards without changing them."""
     category = rules.normalize_type(row.get('findingType'))
     if category is None or category not in rules.ALL_TYPES:
@@ -172,6 +212,14 @@ def _model_filter_details(row, content, existing):
         return 'CONFLICT_REQUIREMENT_MISSING', {'conflictReqKey': _preview(key)}
     if category == rules.T_CONFLICT and not row.get('sameCondition'):
         return 'CONFLICT_SAME_CONDITION_MISSING', {'conflictReqKey': _preview(key)}
+    att_name = row.get('attachmentName')
+    att_quote = row.get('attachmentQuote')
+    if att_name or att_quote:
+        att_map = {a['fileName']: a.get('text', '') for a in (attachments or []) if isinstance(a, dict) and a.get('fileName')}
+        if not att_name or att_name not in att_map:
+            return 'ATTACHMENT_NOT_FOUND', {'attachmentName': _preview(att_name)}
+        if not _snap_attachment_quote(att_quote, att_map[att_name]):
+            return 'ATTACHMENT_QUOTE_NOT_FOUND', {'attachmentName': _preview(att_name), 'attachmentQuote': _preview(att_quote)}
     return 'MODEL_FINDING_FILTERED', {}
 
 
@@ -191,7 +239,12 @@ def _proposal_filter_details(proposals):
     return details
 
 
-def validate_findings(raw, content, existing):
+def _is_style_nit(row: dict) -> bool:
+    reason = str(row.get('reason') or '')
+    return bool(STYLE_NIT_RE.search(reason) and not TECH_SIGNAL_RE.search(reason))
+
+
+def validate_findings(raw, content, existing, attachments=None):
     """Original validation decisions, with the precise rejection reasons attached."""
     valid, invalid, issues = [], False, []
     def reject(index, row, code, field=None, **details):
@@ -215,7 +268,9 @@ def validate_findings(raw, content, existing):
             reject(index, row, 'TARGET_SPAN_EMPTY' if not span else 'TARGET_SPAN_NOT_FOUND', 'targetSpan',
                    **(_target_mismatch_details(span, content) if span else {}))
             continue
-        if heading(span) or scope_note(span):
+        if not row.get('_docGap') and (heading(span) or scope_note(span)):
+            continue
+        if _is_style_nit(row):
             continue
         if len(span) > 500 or content.count(span) != 1 or not row.get('interpretations'):
             invalid = True
@@ -233,7 +288,7 @@ def validate_findings(raw, content, existing):
                    actualType=type(proposals).__name__, itemTypes=[type(p).__name__ for p in proposals] if isinstance(proposals, list) else [])
             continue
         try:
-            checked = model_findings({'findings': [row]}, content, existing)
+            checked = model_findings({'findings': [row]}, content, existing, attachments=attachments)
         except (ValueError, TypeError, AttributeError) as error:
             invalid = True
             reject(index, row, 'MODEL_FINDING_EXCEPTION', exceptionType=type(error).__name__, exceptionMessage=_preview(str(error)),
@@ -242,7 +297,7 @@ def validate_findings(raw, content, existing):
         if not checked or (proposals and not checked[0].proposals):
             invalid = True
             if not checked:
-                code, details = _model_filter_details(row, content, existing)
+                code, details = _model_filter_details(row, content, existing, attachments=attachments)
                 reject(index, row, code, **details)
             else:
                 reject(index, row, 'NO_VALID_PROPOSALS', 'proposals', proposals=_proposal_filter_details(proposals))
@@ -418,22 +473,57 @@ def soc_conflicts(content, existing):
 
 
 def dedupe(findings):
-    out, seen = [], set()
+    out = []
     for f in findings:
-        key = (f.finding_type, f.span_start, f.conflict_req_key, f.reason)
-        if key not in seen:
-            seen.add(key)
+        match_idx = None
+        for idx, old in enumerate(out):
+            if old.finding_type != f.finding_type or old.span_start != f.span_start or old.conflict_req_key != f.conflict_req_key:
+                continue
+            if old.reason == f.reason or SequenceMatcher(None, old.reason, f.reason).ratio() >= 0.72:
+                match_idx = idx
+                break
+        if match_idx is None:
             out.append(f)
-        elif f.interpretations and f.proposals:
-            index = next(i for i, old in enumerate(out) if (old.finding_type, old.span_start, old.conflict_req_key, old.reason) == key)
-            out[index] = f
+        elif (f.interpretations and f.proposals) and not (out[match_idx].interpretations and out[match_idx].proposals):
+            out[match_idx] = f
     return out
 
 
-def model_findings(raw: dict, content: str, existing: list[dict]):
-    """Reject ungrounded locations and unconstrained prose pretending to be an edit."""
+_PRIORITY_ORDER = {
+    rules.T_CONFLICT: 1,
+    rules.T_BOUNDARY: 2,
+    rules.T_WHEN: 3,
+    rules.T_QUANT: 4,
+    rules.T_SUBJECT: 5,
+}
+
+
+def prioritize_and_cap(findings, *, max_total: int = 8, max_doc_gaps: int = 2):
+    """Rank verified findings by engineering impact and cap volume to prevent UI noise."""
+    def sort_key(f: Finding):
+        is_blocking = 0 if f.severity == 'BLOCKING' else 1
+        is_doc_gap = 1 if DOC_GAP_PREFIX in f.reason else 0
+        type_rank = _PRIORITY_ORDER.get(f.finding_type, 9)
+        return (is_blocking, is_doc_gap, type_rank, f.span_start)
+
+    ranked = sorted(dedupe(findings), key=sort_key)
+    kept, doc_gaps = [], 0
+    for f in ranked:
+        if len(kept) >= max_total:
+            break
+        if DOC_GAP_PREFIX in f.reason:
+            if doc_gaps >= max_doc_gaps:
+                continue
+            doc_gaps += 1
+        kept.append(f)
+    return kept
+
+
+def model_findings(raw: dict, content: str, existing: list[dict], attachments: list[dict] | None = None):
+    """Reject ungrounded locations, hallucinations, style nitpicks, and unconstrained safety numbers."""
     out = []
     sources = {r['reqKey']: r for r in existing}
+    att_map = {a['fileName']: a.get('text', '') for a in (attachments or []) if isinstance(a, dict) and a.get('fileName')}
     for row in raw.get('findings', []):
         if not isinstance(row, dict):
             continue
@@ -441,7 +531,12 @@ def model_findings(raw: dict, content: str, existing: list[dict]):
         if row['findingType'] is None:
             continue
         span = row.get('targetSpan', '')
-        if not span or len(span) > 500 or content.count(span) != 1 or heading(span) or scope_note(span):
+        is_doc_gap = bool(row.get('_docGap'))
+        if not span or len(span) > 500 or content.count(span) != 1:
+            continue
+        if not is_doc_gap and (heading(span) or scope_note(span)):
+            continue
+        if _is_style_nit(row):
             continue
         if row.get('findingType') not in rules.ALL_TYPES or not row.get('interpretations'):
             continue
@@ -452,14 +547,32 @@ def model_findings(raw: dict, content: str, existing: list[dict]):
             continue
         if row['findingType'] == rules.T_CONFLICT and (not other or not row.get('sameCondition')):
             continue
+        att_name = row.get('attachmentName')
+        att_quote = row.get('attachmentQuote')
+        snapped_att_quote = None
+        if att_name or att_quote:
+            if not att_name or att_name not in att_map:
+                continue
+            snapped_att_quote = _snap_attachment_quote(att_quote, att_map[att_name])
+            if not snapped_att_quote:
+                continue
         start = content.index(span)
-        f = make(content, span, start, row['findingType'], str(row.get('reason', ''))[:1000],
+        reason_text = str(row.get('reason', ''))[:1000]
+        if att_name and snapped_att_quote and att_name not in reason_text:
+            badge = f"[첨부 '{att_name}' 대조] "
+            if reason_text.startswith(DOC_GAP_PREFIX):
+                reason_text = (DOC_GAP_PREFIX + badge + reason_text[len(DOC_GAP_PREFIX):])[:1000]
+            else:
+                reason_text = (badge + reason_text)[:1000]
+        f = make(content, span, start, row['findingType'], reason_text,
                  str(row.get('suggestion', ''))[:1000], interpretations=str(row['interpretations']),
                  conflict_req_key=conflict_key, conflict_quote=quote,
                  severity='BLOCKING' if other and (other.get('state') == 'CONFIRMED' or bool(other.get('version'))) and row['findingType'] == rules.T_CONFLICT else 'ADVISORY')
         f.question_text = str(row.get('questionText') or '')[:1000]
         f.options = [str(x)[:1000] for x in row.get('options', []) if isinstance(x, str)][:8]
-        evidence = content + '\n' + (quote or '')
+        evidence = content + '\n' + (quote or '') + '\n' + (snapped_att_quote or '')
+        evidence_numbers = set(re.findall(r'\d+(?:\.\d+)?', evidence))
+        is_safety_context = bool(SAFETY_RE.search(span + ' ' + reason_text))
         for p in row.get('proposals', [])[:4]:
             operation = p.get('operation', 'REPLACE')
             after = str(p.get('after', ''))
@@ -467,18 +580,29 @@ def model_findings(raw: dict, content: str, existing: list[dict]):
                 continue
             if operation != 'DELETE' and not after.strip():
                 continue
-            # New numerical candidates remain proposals and are explicitly labeled for user approval.
+            # Drop no-op REPLACE proposals that make zero textual change.
+            if operation == 'REPLACE' and re.sub(r'\s+', '', after) == re.sub(r'\s+', '', span):
+                continue
+            # New numerical candidates remain proposals; safety/physical limits require explicit user input.
             new_numbers = re.findall(r'\d+(?:\.\d+)?', MARKER.sub('', after))
-            numeric_candidate = any(n not in re.findall(r'\d+(?:\.\d+)?', evidence) for n in new_numbers)
-            if numeric_candidate:
+            invented_numbers = [n for n in new_numbers if n not in evidence_numbers]
+            label = str(p.get('label', '제안 적용'))
+            if invented_numbers and is_safety_context and not MARKER.search(after):
+                for n in dict.fromkeys(invented_numbers):
+                    after = re.sub(rf'(?<!\d){re.escape(n)}(?!\d)', '⟦안전 기준값: 입력 필요⟧', after)
+                label = '안전 기준 입력 필요: ' + label
+                notice = '안전·물리 제약 수치는 AI가 임의로 확정할 수 없으므로 사용자가 직접 기준값을 입력해야 합니다.'
+                if notice not in f.interpretations:
+                    f.interpretations += '\n' + notice
+            elif invented_numbers:
                 # Candidates are allowed only as explicit user-reviewed proposals, never source facts.
-                p = dict(p, label='AI 제안값 · 사용자 확인: ' + str(p.get('label', '수정안')))
+                label = 'AI 제안값 · 사용자 확인: ' + label
                 notice = 'AI 제안값은 원문에서 확인된 수치가 아니므로 적용 전에 사용자가 검토해야 합니다.'
                 if notice not in f.interpretations:
                     f.interpretations += '\n' + notice
             if len(after) > 6000:
                 continue
-            f.proposals.append(dict(label=str(p.get('label', '제안 적용'))[:100],
+            f.proposals.append(dict(label=label[:100],
                 operation=operation, before=span, after='' if operation == 'DELETE' else after,
                 start=f.span_start, end=f.span_end, needsInput=bool(MARKER.search(after))))
         out.append(f)
