@@ -68,9 +68,14 @@ public class Requirement {
 
     public Requirement(Long projectId, String reqKey, String content,
                        String requesterDept, String requesterName, Long createdBy) {
+        this(projectId, reqKey, reqKey, content, requesterDept, requesterName, createdBy);
+    }
+
+    public Requirement(Long projectId, String reqKey, String title, String content,
+                       String requesterDept, String requesterName, Long createdBy) {
         this.projectId = projectId;
         this.reqKey = reqKey;
-        this.title = reqKey;
+        this.title = (title == null || title.isBlank()) ? reqKey : title.trim();
         this.content = content;
         this.originalContent = content;
         this.originalSource = "REGISTERED";

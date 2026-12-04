@@ -150,7 +150,8 @@ export default function ReviewPage() {
       (n, item) => n + ARTIFACT_TYPES.filter((type) => item.artifacts.some((d) => d.type === type.type)).length,
       0
     ) ?? 0;
-  const expected = (data?.issues.length ?? 0) * 4;
+  const expected =
+    data?.issues.reduce((n, item) => n + item.artifacts.length, 0) ?? 0;
   const confirmed = data?.state === "CONFIRMED";
   const incomplete =
     data?.state === "GENERATING" ||
@@ -159,6 +160,15 @@ export default function ReviewPage() {
   const generating =
     data?.state === "GENERATING" ||
     Boolean(data?.generation && ["QUEUED", "RUNNING", "RETRY_WAIT"].includes(data.generation.status));
+
+  const visibleArtifactTypes = issue
+    ? ARTIFACT_TYPES.filter(
+        (type) => issue.artifacts.some((d) => d.type === type.type) || activeTab === type.type,
+      )
+    : [];
+  const missingArtifactTypes = issue
+    ? ARTIFACT_TYPES.filter((type) => !issue.artifacts.some((d) => d.type === type.type))
+    : [];
 
   function selectDocument(tab: Tab, id = issue?.id) {
     if (id === undefined) return;
@@ -226,6 +236,26 @@ export default function ReviewPage() {
     }
   }
 
+  async function handleAddArtifact(slug: ArtifactTypeSlug, label: string) {
+    if (!issue || !user || aiBusy || busy) return;
+    setAiBusy(true);
+    setNotice(null);
+    try {
+      await regenerateArtifact(projectId, requirementId, issue.issueKey, slug, {
+        userId: user.id,
+        reason: "",
+      });
+      cache.current.clear();
+      await reload();
+      selectDocument(slug, issue.id);
+      setNotice({ error: false, text: `${label} 산출물을 추가로 생성했습니다.` });
+    } catch (cause) {
+      setNotice({ error: true, text: cause instanceof Error ? cause.message : `${label} 산출물 생성에 실패했습니다.` });
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
   const currentSlot = issue ? docSlotKey(requirementId, issue.id, activeTab) : "";
   const parentDevSlot = issue ? docSlotKey(requirementId, issue.id, "issue") : "";
   const currentPublished = currentSlot ? publishedDocs[currentSlot] ?? null : null;
@@ -260,7 +290,9 @@ export default function ReviewPage() {
             <div>
               <h1>산출물 검토 · Jira 산출</h1>
               <p>
-                {requirement?.reqKey ?? "요구사항"} · 개발 이슈 {data?.issues.length ?? 0}개 · 산출물 {count} / {expected}
+                {requirement?.reqKey ?? "요구사항"}
+                {requirement?.title && requirement.title !== requirement.reqKey ? ` · ${requirement.title}` : ""}
+                {" · "}개발 이슈 {data?.issues.length ?? 0}개 · 선택 산출물 {count} / {expected}
               </p>
             </div>
             <div className={styles.headingRight}>
@@ -319,7 +351,7 @@ export default function ReviewPage() {
                     <strong>
                       {data.generation?.failed
                         ? "일부 산출물 생성에 실패했습니다."
-                        : "산출물 4종을 생성하고 있습니다."}
+                        : `선택한 산출물 ${expected}건을 생성하고 있습니다.`}
                     </strong>{" "}
                     준비된 문서는 지금 바로 열어 수정·Jira 반영할 수 있습니다.
                     {data.generation
@@ -358,7 +390,7 @@ export default function ReviewPage() {
 
               {issue ? (
                 <>
-                  {/* ── 5-Tab Bar: Dev Issue + 4 Artifacts ── */}
+                  {/* ── Dynamic Tab Bar: Dev Issue + Only Selected Artifacts ── */}
                   <nav className={styles.tabStrip} aria-label="문서 종류 전환">
                     {(() => {
                       const pub = publishedDocs[docSlotKey(requirementId, issue.id, "issue")];
@@ -379,7 +411,7 @@ export default function ReviewPage() {
                       );
                     })()}
 
-                    {ARTIFACT_TYPES.map((type) => {
+                    {visibleArtifactTypes.map((type) => {
                       const ready = issue.artifacts.some((d) => d.type === type.type);
                       const pub = publishedDocs[docSlotKey(requirementId, issue.id, type.type)];
                       return (
@@ -404,6 +436,25 @@ export default function ReviewPage() {
                       );
                     })}
                   </nav>
+
+                  {missingArtifactTypes.length > 0 && (
+                    <div className={styles.addArtifactBar}>
+                      <span>선택한 산출물만 표시 중입니다. 다른 산출물이 필요하면 바로 추가 생성할 수 있습니다.</span>
+                      <div className={styles.addArtifactBtns}>
+                        {missingArtifactTypes.map((type) => (
+                          <button
+                            key={type.type}
+                            type="button"
+                            className={styles.addArtifactBtn}
+                            disabled={aiBusy || busy}
+                            onClick={() => handleAddArtifact(type.type as ArtifactTypeSlug, type.label)}
+                          >
+                            {aiBusy ? "생성 중…" : `+ ${type.label} 추가`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* ── Full-Width Zero-Scrollbar Document Editor + Jira Publisher ── */}
                   {activeTab === "issue" ? (

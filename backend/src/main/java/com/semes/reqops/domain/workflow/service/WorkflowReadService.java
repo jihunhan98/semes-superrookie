@@ -57,6 +57,9 @@ public class WorkflowReadService {
   else if("CONFIRMED".equals(bundleState)){step=4;label="확정 완료";}
   else if("REVIEW".equals(bundleState)){step=4;label="산출물 검토";}
   else {step=3;label="GENERATING".equals(bundleState)?"산출물 생성 중":"ISSUES_READY".equals(bundleState)?"개발 이슈 도출 완료":"요구사항 확정";}
-  return new Progress(step,label,bundleState,issueCount,artifactCount,issueCount*4);
+  int expected = ("CONFIRMED".equals(bundleState) || "REVIEW".equals(bundleState) || "GENERATING".equals(bundleState))
+    ? artifactCount
+    : (artifactCount > 0 ? artifactCount : issueCount * 4);
+  return new Progress(step,label,bundleState,issueCount,artifactCount,expected);
  }
 }

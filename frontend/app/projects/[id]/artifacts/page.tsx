@@ -22,11 +22,13 @@ import ui from "../../../components/UnifiedWorkspace.module.css";
 type IssueRow = {
   requirementId: number;
   reqKey: string;
+  reqTitle?: string | null;
   id: number;
   issueKey: string;
   title: string;
   summary: string;
   state: string;
+  artifactTypes: string[];
 };
 
 const DELIVERABLE_SLOTS: Array<{ tab: string; label: string }> = [
@@ -139,11 +141,13 @@ export default function ArtifactsPage() {
         group.issues.map((issue) => ({
           requirementId: group.requirementId,
           reqKey: group.reqKey,
+          reqTitle: group.title,
           id: issue.id,
           issueKey: issue.issueKey,
           title: issue.title,
           summary: issue.summary,
           state: issue.state,
+          artifactTypes: Array.isArray(issue.artifacts) ? issue.artifacts.map((a) => a.type) : [],
         })),
       ) ?? [],
     [rows],
@@ -159,7 +163,7 @@ export default function ArtifactsPage() {
         const jiraKey = jiraByIssue.get(issue.id)?.jiraIssueKey ?? "";
         return (
           !term ||
-          [devId(issue.id), issue.issueKey, jiraKey, issue.title, issue.summary, issue.reqKey]
+          [devId(issue.id), issue.issueKey, jiraKey, issue.title, issue.summary, issue.reqKey, issue.reqTitle ?? ""]
             .join(" ")
             .toLowerCase()
             .includes(term)
@@ -237,9 +241,19 @@ export default function ArtifactsPage() {
 
           {confirmedGroup && (
             <div className="lmsg" role="status" style={{ marginBottom: 14 }}>
-              <strong>{confirmedGroup.reqKey}</strong>의 개발 이슈와 산출물을 확정했습니다.{" "}
+              <strong>{confirmedGroup.reqKey}</strong>
+              {confirmedGroup.title && confirmedGroup.title !== confirmedGroup.reqKey ? ` (${confirmedGroup.title})` : ""}의
+              개발 이슈와 산출물을 확정했습니다.{" "}
               {confirmedGroup.issues[0] && (
-                <Link href={issueLink({ ...confirmedGroup.issues[0], requirementId: confirmedGroup.requirementId, reqKey: confirmedGroup.reqKey })}>
+                <Link
+                  href={issueLink({
+                    ...confirmedGroup.issues[0],
+                    requirementId: confirmedGroup.requirementId,
+                    reqKey: confirmedGroup.reqKey,
+                    reqTitle: confirmedGroup.title,
+                    artifactTypes: confirmedGroup.issues[0].artifacts?.map((a) => a.type) ?? [],
+                  })}
+                >
                   확정한 이슈 상세 보기 →
                 </Link>
               )}
@@ -273,7 +287,7 @@ export default function ArtifactsPage() {
                       setQuery(event.target.value);
                       setPage(0);
                     }}
-                    placeholder="이슈 제목, 요구사항 ID 또는 Jira 키 검색"
+                    placeholder="이슈 제목, 요구사항 제목·ID 또는 Jira 키 검색"
                   />
                 </div>
                 <select
@@ -310,7 +324,7 @@ export default function ArtifactsPage() {
                 <div className={ui.cardHead}>
                   <span className={ui.cardHeadTitle}>개발 이슈 목록 ({visible.length}건)</span>
                   <span className={ui.cardHeadHint}>
-                    산출물 칩을 클릭하면 해당 문서의 Jira 작성 화면으로 바로 이동합니다
+                    선택·생성된 산출물 칩을 클릭하면 해당 문서의 Jira 작성 화면으로 바로 이동합니다
                   </span>
                 </div>
 
@@ -327,7 +341,10 @@ export default function ArtifactsPage() {
                     {selected.map((issue) => {
                       const jira = jiraByIssue.get(issue.id);
                       const isConfirmed = issue.state === "CONFIRMED";
-                      const publishedCountForIssue = DELIVERABLE_SLOTS.filter((s) =>
+                      const activeSlots = DELIVERABLE_SLOTS.filter(
+                        (s) => s.tab === "issue" || issue.artifactTypes.includes(s.tab),
+                      );
+                      const publishedCountForIssue = activeSlots.filter((s) =>
                         Boolean(publishedDocs[docSlotKey(issue.requirementId, issue.id, s.tab)]),
                       ).length;
 
@@ -336,13 +353,18 @@ export default function ArtifactsPage() {
                           <div className={ui.hubRowMain}>
                             <div className={ui.hubRowMeta}>
                               <span className={ui.keyPill}>{issue.reqKey}</span>
+                              {issue.reqTitle && issue.reqTitle !== issue.reqKey && (
+                                <span style={{ fontFamily: "inherit", fontWeight: 600, color: "#475569" }}>
+                                  {issue.reqTitle}
+                                </span>
+                              )}
                               <span>{devId(issue.id)}</span>
                               <span className={`${ui.statusPill} ${isConfirmed ? ui.statusPillGreen : ui.statusPillBlue}`}>
                                 {isConfirmed ? "확정" : "검토 중"}
                               </span>
                               {publishedCountForIssue > 0 && (
                                 <span className={`${ui.statusPill} ${ui.statusPillGreen}`}>
-                                  Jira {publishedCountForIssue} / 5 반영
+                                  Jira {publishedCountForIssue} / {activeSlots.length} 반영
                                 </span>
                               )}
                             </div>
@@ -353,9 +375,9 @@ export default function ArtifactsPage() {
 
                             {issue.summary && <p className={ui.hubRowSummary}>{issue.summary}</p>}
 
-                            {/* 5-Deliverable Jira Status Chips */}
+                            {/* Selected Deliverable Jira Status Chips */}
                             <div className={ui.deliverableDots}>
-                              {DELIVERABLE_SLOTS.map((slot) => {
+                              {activeSlots.map((slot) => {
                                 const pub = publishedDocs[docSlotKey(issue.requirementId, issue.id, slot.tab)];
                                 return (
                                   <Link

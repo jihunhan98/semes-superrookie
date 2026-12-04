@@ -74,8 +74,13 @@ public final class IssueDto {
      */
     public record ConfirmSplitRequest(
             @NotNull Long userId,
-            @NotEmpty List<@Valid IssueInput> issues
-    ) {}
+            @NotEmpty List<@Valid IssueInput> issues,
+            List<String> artifactTypes
+    ) {
+        public ConfirmSplitRequest(Long userId, List<IssueInput> issues) {
+            this(userId, issues, null);
+        }
+    }
 
     /** 이슈 한 건 — 산출물 트리 화면(기존 화면 얼개)이 그대로 쓸 수 있는 모양. */
     public record IssueResponse(

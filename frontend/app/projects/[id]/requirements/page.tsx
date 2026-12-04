@@ -93,7 +93,7 @@ export default function RequirementListPage() {
       if (stateFilter === "CONFLICT" && !impactReqIds.has(r.id)) return false;
       if (query.trim()) {
         const q = query.trim().toLowerCase();
-        const hay = `${r.reqKey} ${r.content} ${r.assigneeName ?? ""}`.toLowerCase();
+        const hay = `${r.reqKey} ${r.title ?? ""} ${r.content} ${r.assigneeName ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -203,7 +203,7 @@ export default function RequirementListPage() {
             </div>
             <input
               className="srch"
-              placeholder="🔍 ID·내용·담당자로 검색"
+              placeholder="🔍 제목·ID·내용·담당자로 검색"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -245,10 +245,11 @@ export default function RequirementListPage() {
               {visible.map((r) => {
                 const progress = stageProgress(r);
                 const hasConflict = impactReqIds.has(r.id);
+                const displayTitle = r.title && r.title !== r.reqKey ? r.title : r.content;
                 return (
                   <Link key={r.id} className="rqrow" href={`/projects/${project.id}/requirements/${r.id}`}>
                     <span className="rmid">{r.reqKey}</span>
-                    <span className="rtit">{r.content}</span>
+                    <span className="rtit">{displayTitle}</span>
                     <span className="rq-dots-wrap" title={`${progress.label} (${friendlyStateLabel(r)})`}>
                       <span className="rq-dots" aria-hidden="true">
                         {[1, 2, 3, 4].map((dot) => (

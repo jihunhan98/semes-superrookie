@@ -170,6 +170,7 @@ export type RequirementSummary = {
   workflow?: WorkflowProgress;
   id: number;
   reqKey: string;
+  title?: string | null;
   content: string;
   state: ReqState;
   stateLabel: string;
@@ -232,6 +233,7 @@ export type RequirementDetail = {
   id: number;
   projectId: number;
   reqKey: string;
+  title?: string | null;
   content: string;
   requesterDept: string | null;
   requesterName: string | null;
@@ -268,7 +270,8 @@ export type ConsensusInput = {
 
 export type RequirementInput = {
   userId: number;
-  reqKey: string;
+  reqKey?: string;
+  title?: string;
   content: string;
   requesterDept: string;
   requesterName: string;
@@ -434,7 +437,7 @@ export function previewIssueSplit(
 export function confirmIssueSplit(
   projectId: number,
   requirementId: number,
-  input: { userId: number; issues: IssueCandidate[] },
+  input: { userId: number; issues: IssueCandidate[]; artifactTypes?: ArtifactTypeSlug[] },
 ): Promise<DevIssue[]> {
   return postJson<DevIssue[]>(
     `/api/projects/${projectId}/requirements/${requirementId}/issues`,

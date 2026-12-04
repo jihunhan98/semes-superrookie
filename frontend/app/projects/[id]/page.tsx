@@ -208,7 +208,9 @@ export default function ProjectHomePage() {
                                 </span>
                               )}
                             </div>
-                            <div className={ui.quickReqTitle}>{r.content}</div>
+                            <div className={ui.quickReqTitle}>
+                              {r.title && r.title !== r.reqKey ? r.title : r.content}
+                            </div>
                           </div>
                           <Link href={actionHref} className={`${ui.btn} ${ui.btnSm} ${confirmed ? ui.btnSoftBlue : ui.btnPrimary}`}>
                             {actionLabel}

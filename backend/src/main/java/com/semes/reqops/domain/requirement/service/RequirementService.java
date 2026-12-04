@@ -92,12 +92,20 @@ public class RequirementService {
     public DetailResponse create(Long projectId, CreateRequest req) {
         requireMember(projectId, req.userId());
 
-        if (requirementRepository.existsByProjectIdAndReqKey(projectId, req.reqKey())) {
-            throw new ApiErrors.DuplicateReqKey(req.reqKey());
+        String resolvedReqKey = (req.reqKey() == null || req.reqKey().isBlank())
+                ? nextAutoReqKey(projectId)
+                : req.reqKey().trim();
+
+        if (requirementRepository.existsByProjectIdAndReqKey(projectId, resolvedReqKey)) {
+            throw new ApiErrors.DuplicateReqKey(resolvedReqKey);
         }
 
+        String resolvedTitle = (req.title() == null || req.title().isBlank())
+                ? resolvedReqKey
+                : req.title().trim();
+
         Requirement requirement = new Requirement(
-                projectId, req.reqKey(), req.content(),
+                projectId, resolvedReqKey, resolvedTitle, req.content(),
                 req.requesterDept(), req.requesterName(), req.userId());
         requirementRepository.save(requirement);
 
@@ -105,6 +113,29 @@ public class RequirementService {
         aiJobService.enqueueAnalysis(projectId, requirement.getId(), req.userId(), req.content());
 
         return detail(projectId, requirement.getId(), req.userId());
+    }
+
+    private String nextAutoReqKey(Long projectId) {
+        List<Requirement> existing = requirementRepository.findByProjectIdOrderByCreatedAtDesc(projectId);
+        int maxNum = 0;
+        java.util.regex.Pattern pattern = java.util.regex.Pattern.compile("^REQ-(\\d+)$", java.util.regex.Pattern.CASE_INSENSITIVE);
+        for (Requirement item : existing) {
+            if (item.getReqKey() == null) continue;
+            java.util.regex.Matcher matcher = pattern.matcher(item.getReqKey().trim());
+            if (matcher.matches()) {
+                try {
+                    maxNum = Math.max(maxNum, Integer.parseInt(matcher.group(1)));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        int next = maxNum + 1;
+        String candidate = String.format("REQ-%02d", next);
+        while (requirementRepository.existsByProjectIdAndReqKey(projectId, candidate)) {
+            next += 1;
+            candidate = String.format("REQ-%02d", next);
+        }
+        return candidate;
     }
 
     /** 프로젝트의 요구사항 목록. 화면 1의 플랫 리스트. */
@@ -120,6 +151,7 @@ public class RequirementService {
                 .map(r -> new SummaryResponse(
                         r.getId(),
                         r.getReqKey(),
+                        r.getTitle(),
                         r.getContent(),
                         r.getState().name(),
                         r.getState().label(),
@@ -169,7 +201,7 @@ public class RequirementService {
                 || (consensus != null && isUnusedConsensus(consensus.id(), lastVersion));
 
         return new DetailResponse(
-                r.getId(), r.getProjectId(), r.getReqKey(), r.getContent(),
+                r.getId(), r.getProjectId(), r.getReqKey(), r.getTitle(), r.getContent(),
                 r.getRequesterDept(), r.getRequesterName(),
                 r.getState().name(), r.getState().label(), r.getVersion(),
                 r.getAssigneeId(), assigneeName,

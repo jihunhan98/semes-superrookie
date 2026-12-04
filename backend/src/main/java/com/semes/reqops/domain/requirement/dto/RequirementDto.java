@@ -12,14 +12,20 @@ public final class RequirementDto {
     private RequirementDto() {
     }
 
-    /** 최초 등록. 등록 즉시 AI 초기 검토까지 끝난 뒤 응답이 온다(그래서 화면에 로딩이 뜬다). */
+    /** 최초 등록. reqKey를 생략하면 서버가 REQ-01, REQ-02 … 형식으로 자동 부여한다. */
     public record CreateRequest(
             @NotNull Long userId,
-            @NotBlank @Size(max = 50) String reqKey,
+            @Size(max = 50) String reqKey,
+            @Size(max = 200) String title,
             @NotBlank String content,
             @Size(max = 100) String requesterDept,
             @Size(max = 50) String requesterName
-    ) {}
+    ) {
+        public CreateRequest(Long userId, String reqKey, String content,
+                             String requesterDept, String requesterName) {
+            this(userId, reqKey, null, content, requesterDept, requesterName);
+        }
+    }
 
     /** AI 검토 결과 한 건 — 화면에서 읽기 전용으로만 표시된다. */
     public record FindingResponse(
@@ -42,6 +48,7 @@ public final class RequirementDto {
     public record SummaryResponse(
             Long id,
             String reqKey,
+            String title,
             String content,
             String state,
             String stateLabel,
@@ -65,6 +72,7 @@ public final class RequirementDto {
             Long id,
             Long projectId,
             String reqKey,
+            String title,
             String content,
             String requesterDept,
             String requesterName,

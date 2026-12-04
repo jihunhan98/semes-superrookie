@@ -30,6 +30,23 @@ public class ArtifactImpactService {
     public record Target(Long issueId,String issueKey,String type,String reason) {}
 
     public List<Target> plan(Long requirementId,List<IssueResponse> issues) {
+        return plan(requirementId, issues, null);
+    }
+
+    public List<Target> plan(Long requirementId,List<IssueResponse> issues,List<String> selectedSlugs) {
+        List<String> activeTypes;
+        if (selectedSlugs == null) {
+            activeTypes = TYPES;
+        } else {
+            Set<String> picked = new HashSet<>();
+            for (String s : selectedSlugs) {
+                if (s != null && !s.isBlank()) picked.add(s.trim().toLowerCase());
+            }
+            activeTypes = TYPES.stream().filter(picked::contains).toList();
+        }
+        if (activeTypes.isEmpty()) {
+            return List.of();
+        }
         var history=versions.findByRequirementIdOrderByIdDesc(requirementId);
         String oldContent=history.size()>1?history.get(1).getContent():history.isEmpty()?null:history.get(0).getContent();
         String newContent=history.isEmpty()?null:history.get(0).getContent();
@@ -40,7 +57,7 @@ public class ArtifactImpactService {
             Map<String,DevIssueArtifact> byType=new LinkedHashMap<>();
             for(var doc:artifacts.findByDevIssueIdOrderByArtifactTypeAsc(issue.id()))byType.put(doc.getArtifactType().slug(),doc);
             List<Map<String,Object>> possible=new ArrayList<>();
-            for(String type:TYPES) {
+            for(String type:activeTypes) {
                 DevIssueArtifact doc=byType.get(type);
                 if(doc==null||"unavailable".equals(doc.getEngine())||"rule".equals(doc.getEngine())) {
                     result.add(new Target(issue.id(),issue.issueKey(),type,null));
@@ -81,7 +98,7 @@ public class ArtifactImpactService {
                 log.warn("산출물 영향 판단 실패. 기존 산출물을 재검토합니다: {}",e.getMessage());
                 affected.addAll(saved);
             }
-            for(var issue:issues)for(String type:TYPES)if(affected.contains(issue.id()+":"+type))
+            for(var issue:issues)for(String type:activeTypes)if(affected.contains(issue.id()+":"+type))
                 result.add(new Target(issue.id(),issue.issueKey(),type,revisionReason(oldContent,newContent)));
         }
         return result;

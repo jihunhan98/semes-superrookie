@@ -504,7 +504,7 @@
   z-index: 2;
 }
 
-@media (max-width: 1060px) {
+@media (max-width: 760px) {
   .splitWorkspace {
     grid-template-columns: 1fr;
   }

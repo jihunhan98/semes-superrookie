@@ -14,6 +14,7 @@ import {
   getRequirement,
   listDevIssues,
   previewIssueSplit,
+  type ArtifactTypeSlug,
   type ProjectDetail,
   type RequirementDetail,
 } from "../../../../../lib/api";
@@ -21,6 +22,15 @@ import { getCurrentUser } from "../../../../../lib/session";
 import ui from "../../../../../components/UnifiedWorkspace.module.css";
 
 type Candidate = { clientId: string; issueId?: number; title: string; quote: string };
+
+const SELECTABLE_ARTIFACTS: Array<{ slug: ArtifactTypeSlug; label: string; desc: string }> = [
+  { slug: "voc", label: "SWVOC", desc: "고객 요청 · 특이사항 정리" },
+  { slug: "functional", label: "기능 요구사항", desc: "Function Requirement · 시나리오" },
+  { slug: "nonfunctional", label: "비기능 요구사항", desc: "Non-Func · 성능·제약 조건" },
+  { slug: "detail-design", label: "상세 설계 (Detail Design)", desc: "Class · Sequence Diagram 포함" },
+];
+
+const ALL_ARTIFACT_SLUGS: ArtifactTypeSlug[] = SELECTABLE_ARTIFACTS.map((item) => item.slug);
 
 const ISSUE_SPLIT_PROMPT = `당신은 VCS/AMR 요구사항을 독립적으로 구현하고 검증할 수 있는 개발 이슈(Jira 티켓)로 나누는 전문가다.
 요구사항의 전체 목적과 결과를 먼저 파악한 뒤, 구현을 마쳤을 때 따로 검증할 수 있는 업무 결과를 찾는다.
@@ -103,6 +113,7 @@ export default function IssueSplitPage() {
   const [active, setActive] = useState<number | null>(0);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [dragSelection, setDragSelection] = useState<string>("");
+  const [selectedArtifacts, setSelectedArtifacts] = useState<ArtifactTypeSlug[]>(ALL_ARTIFACT_SLUGS);
   const docWrapRef = useRef<HTMLDivElement>(null);
 
   const [aiReason, setAiReason] = useState("");
@@ -110,6 +121,14 @@ export default function IssueSplitPage() {
   const [regenError, setRegenError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 1080px)");
+    const sync = () => setSidebarOpen(!media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
 
   useEffect(() => {
     const user = getCurrentUser();
@@ -142,6 +161,12 @@ export default function IssueSplitPage() {
       })
       .catch((err) => setError(err instanceof Error ? err.message : "요구사항을 불러오지 못했습니다."));
   }, [projectId, requirementId, router]);
+
+  function toggleArtifact(slug: ArtifactTypeSlug) {
+    setSelectedArtifacts((prev) =>
+      prev.includes(slug) ? prev.filter((item) => item !== slug) : [...prev, slug],
+    );
+  }
 
   function handleDocMouseUp() {
     if (!req) return;
@@ -260,7 +285,12 @@ export default function IssueSplitPage() {
     setConfirming(true);
     setConfirmError(null);
     try {
-      await confirmIssueSplit(projectId, requirementId, { userId: user.id, issues });
+      const orderedArtifacts = ALL_ARTIFACT_SLUGS.filter((slug) => selectedArtifacts.includes(slug));
+      await confirmIssueSplit(projectId, requirementId, {
+        userId: user.id,
+        issues,
+        artifactTypes: orderedArtifacts,
+      });
       router.push(`/projects/${projectId}/requirements/${requirementId}/review`);
     } catch (err) {
       setConfirmError(err instanceof Error ? err.message : "이슈 확정에 실패했습니다.");
@@ -351,13 +381,18 @@ export default function IssueSplitPage() {
 
           {/* Unified Slim 1-Line Page Header */}
           <header className={ui.pageHead}>
-            <div className={ui.headLeft}>
-              <span className={ui.keyPill}>{req.reqKey}</span>
-              <h1 className={ui.pageTitle}>개발 이슈 도출 · 분할</h1>
-              {req.version && <span className={ui.versionPill}>v{req.version}</span>}
-              <span className={`${ui.statusPill} ${matchedCount === candidates.length && candidates.length > 0 ? ui.statusPillGreen : ui.statusPillBlue}`}>
-                이슈 {candidates.length}건 · 근거 일치 {matchedCount}/{candidates.length}
-              </span>
+            <div>
+              <div className={ui.headLeft}>
+                <span className={ui.keyPill}>{req.reqKey}</span>
+                <h1 className={ui.pageTitle}>개발 이슈 도출 · 분할</h1>
+                {req.version && <span className={ui.versionPill}>v{req.version}</span>}
+                <span className={`${ui.statusPill} ${matchedCount === candidates.length && candidates.length > 0 ? ui.statusPillGreen : ui.statusPillBlue}`}>
+                  이슈 {candidates.length}건 · 근거 일치 {matchedCount}/{candidates.length}
+                </span>
+              </div>
+              {req.title && req.title !== req.reqKey && (
+                <p className={ui.pageSubtitle}>{req.title}</p>
+              )}
             </div>
             <div className={ui.headRight}>
               <button type="button" className={ui.btn} onClick={() => setPromptOpen(true)}>
@@ -422,7 +457,7 @@ export default function IssueSplitPage() {
             </section>
           )}
 
-          {/* Unified 48/52 Split Workspace (Matching edit/page.tsx) */}
+          {/* Unified 48/52 Side-by-Side Split Workspace */}
           <div className={ui.split50}>
             {/* Left: Confirmed Requirement Document with Mouse Drag-to-Quote (P0-3) */}
             <section className={ui.card}>
@@ -544,6 +579,83 @@ export default function IssueSplitPage() {
             </section>
           </div>
 
+          {/* Selective Deliverable Picker */}
+          <section className={ui.artifactPicker} aria-label="생성할 산출물 선택">
+            <div className={ui.artifactPickerHead}>
+              <div className={ui.artifactPickerTitle}>
+                <span>생성할 산출물 선택</span>
+                <span className={ui.statusPillBlue + " " + ui.statusPill}>
+                  개발 이슈 + 산출물 {selectedArtifacts.length}종
+                </span>
+                <span className={ui.artifactPickerSub}>
+                  체크한 산출물만 AI로 자동 생성하고 검토·Jira 화면에서 집중 관리합니다. (나중에 추가 생성 가능)
+                </span>
+              </div>
+              <div className={ui.artifactPresetRow}>
+                <button
+                  type="button"
+                  className={`${ui.btn} ${ui.btnSm} ${selectedArtifacts.length === 4 ? ui.btnSoftBlue : ""}`}
+                  onClick={() => setSelectedArtifacts(ALL_ARTIFACT_SLUGS)}
+                >
+                  전체 선택
+                </button>
+                <button
+                  type="button"
+                  className={`${ui.btn} ${ui.btnSm} ${
+                    selectedArtifacts.length === 2 &&
+                    selectedArtifacts.includes("voc") &&
+                    selectedArtifacts.includes("detail-design")
+                      ? ui.btnSoftBlue
+                      : ""
+                  }`}
+                  onClick={() => setSelectedArtifacts(["voc", "detail-design"])}
+                >
+                  SWVOC · 상세설계만
+                </button>
+                <button
+                  type="button"
+                  className={`${ui.btn} ${ui.btnSm} ${selectedArtifacts.length === 0 ? ui.btnSoftBlue : ""}`}
+                  onClick={() => setSelectedArtifacts([])}
+                >
+                  개발 이슈만
+                </button>
+              </div>
+            </div>
+
+            <div className={ui.artifactPickerGrid}>
+              <label className={`${ui.artifactCheck} ${ui.artifactCheckLocked}`}>
+                <input type="checkbox" checked readOnly disabled />
+                <span className={ui.artifactCheckBody}>
+                  <span className={ui.artifactCheckName}>
+                    개발 이슈 <span className={ui.artifactLockedTag}>필수</span>
+                  </span>
+                  <span className={ui.artifactCheckDesc}>사내 6항목 · 변경 전/후 표</span>
+                </span>
+              </label>
+
+              {SELECTABLE_ARTIFACTS.map((item) => {
+                const checked = selectedArtifacts.includes(item.slug);
+                return (
+                  <label
+                    key={item.slug}
+                    className={`${ui.artifactCheck} ${checked ? ui.artifactCheckActive : ""}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleArtifact(item.slug)}
+                      disabled={confirming || regenerating}
+                    />
+                    <span className={ui.artifactCheckBody}>
+                      <span className={ui.artifactCheckName}>{item.label}</span>
+                      <span className={ui.artifactCheckDesc}>{item.desc}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </section>
+
           {confirmError && (
             <p className="lmsg err" style={{ marginTop: 14 }} role="alert">
               {confirmError}
@@ -553,7 +665,22 @@ export default function IssueSplitPage() {
           {/* Clean Non-Overlapping Bottom Action Bar */}
           <footer className={ui.actionBar}>
             <span className={ui.actionBarNote}>
-              확정하면 각 이슈별로 <strong>SWVOC · 기능 · 비기능 · 상세설계 4종 산출물</strong>이 자동 생성됩니다.
+              {selectedArtifacts.length === 0 ? (
+                <>
+                  확정하면 <strong>개발 이슈</strong>만 생성되며, 추가 산출물은 검토 화면에서 필요 시 언제든 생성할 수 있습니다.
+                </>
+              ) : (
+                <>
+                  확정하면 각 이슈별로{" "}
+                  <strong>
+                    {SELECTABLE_ARTIFACTS.filter((a) => selectedArtifacts.includes(a.slug))
+                      .map((a) => a.label)
+                      .join(" · ")}{" "}
+                    {selectedArtifacts.length}종 산출물
+                  </strong>
+                  이 자동 생성됩니다.
+                </>
+              )}
             </span>
             <div className={ui.headRight}>
               <Link className={ui.btn} href={`/projects/${project.id}/requirements/${req.id}`}>
@@ -565,7 +692,13 @@ export default function IssueSplitPage() {
                 onClick={onConfirm}
                 disabled={confirming || regenerating}
               >
-                {confirming ? "확정 및 산출물 생성 중…" : "이슈 확정 및 산출물 4종 자동 생성"}
+                {confirming
+                  ? "확정 및 산출물 생성 중…"
+                  : selectedArtifacts.length === 4
+                    ? "이슈 확정 및 산출물 4종 자동 생성"
+                    : selectedArtifacts.length === 0
+                      ? "개발 이슈만 확정하기"
+                      : `이슈 확정 및 선택 산출물 ${selectedArtifacts.length}종 생성`}
               </button>
             </div>
           </footer>

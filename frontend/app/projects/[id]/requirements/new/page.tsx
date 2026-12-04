@@ -26,7 +26,7 @@ export default function RequirementNewPage() {
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  const [reqKey, setReqKey] = useState("");
+  const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [requesterDept, setRequesterDept] = useState("");
   const [requesterName, setRequesterName] = useState("");
@@ -78,8 +78,8 @@ export default function RequirementNewPage() {
   async function onSubmit() {
     const user = getCurrentUser();
     if (!user) return;
-    if (!reqKey.trim() || !content.trim()) {
-      setSaveError("요구사항 ID와 내용은 필수입니다.");
+    if (!title.trim() || !content.trim()) {
+      setSaveError("요구사항 제목과 내용은 필수입니다.");
       return;
     }
     setSaving(true);
@@ -87,7 +87,7 @@ export default function RequirementNewPage() {
     try {
       const created = await createRequirement(projectId, {
         userId: user.id,
-        reqKey: reqKey.trim(),
+        title: title.trim(),
         content: content.trim(),
         requesterDept: requesterDept.trim(),
         requesterName: requesterName.trim(),
@@ -151,9 +151,10 @@ export default function RequirementNewPage() {
               <div className={ui.headLeft}>
                 <span className={ui.keyPill}>NEW</span>
                 <h1 className={ui.pageTitle}>새 요구사항 등록</h1>
+                <span className={ui.autoIdBadge}>ID 자동 부여 (REQ-01…)</span>
               </div>
               <p className={ui.pageSubtitle}>
-                요구사항을 등록하면 AI가 모호한 조건·누락 범위·기존 요구사항 상충 여부를 즉시 분석합니다.
+                요구사항 제목과 원문을 입력하면 관리 ID(REQ-01…)는 서버가 자동으로 부여하고 AI가 즉시 분석합니다.
               </p>
             </div>
             <div className={ui.headRight}>
@@ -162,7 +163,7 @@ export default function RequirementNewPage() {
                 className={`${ui.btn} ${ui.btnSoftBlue}`}
                 disabled={saving}
                 onClick={() => {
-                  if (!reqKey.trim()) setReqKey("REQ-AM-03");
+                  if (!title.trim()) setTitle("AMR 우선순위 기반 태스크 할당 및 알람 재할당 정책");
                   setContent(SAMPLE_REQUIREMENT);
                 }}
               >
@@ -176,20 +177,22 @@ export default function RequirementNewPage() {
             <section className={ui.card}>
               <div className={ui.cardHead}>
                 <span className={ui.cardHeadTitle}>요구사항 입력</span>
-                <span className={ui.cardHeadHint}>필수 항목: 요구사항 ID, 요구사항 내용</span>
+                <span className={ui.cardHeadHint}>필수 항목: 요구사항 제목, 요구사항 내용 · ID는 등록 시 자동 생성</span>
               </div>
               <div className={ui.cardBody}>
-                <div className={ui.fieldGrid3}>
-                  <label className={ui.field}>
-                    <span className={ui.fieldLabel}>요구사항 ID *</span>
-                    <input
-                      className={ui.input}
-                      value={reqKey}
-                      onChange={(e) => setReqKey(e.target.value)}
-                      placeholder="예: REQ-AM-03"
-                      disabled={saving}
-                    />
-                  </label>
+                <label className={ui.field} style={{ marginBottom: 14 }}>
+                  <span className={ui.fieldLabel}>요구사항 제목 *</span>
+                  <input
+                    className={ui.input}
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="예: AMR 우선순위 기반 태스크 할당 및 알람 복구 정책"
+                    maxLength={200}
+                    disabled={saving}
+                  />
+                </label>
+
+                <div className={ui.fieldGrid2}>
                   <label className={ui.field}>
                     <span className={ui.fieldLabel}>요청자 소속</span>
                     <input

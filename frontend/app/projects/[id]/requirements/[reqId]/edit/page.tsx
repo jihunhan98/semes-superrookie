@@ -403,7 +403,11 @@ export default function RequirementEditPage() {
           <header className={styles.pageHead}>
             <div className={styles.headLeft}>
               <span className={styles.reqTag}>{requirement.reqKey}</span>
-              <h1>요구사항 검토 · 수정</h1>
+              <h1>
+                {requirement.title && requirement.title !== requirement.reqKey
+                  ? requirement.title
+                  : "요구사항 검토 · 수정"}
+              </h1>
               {loading && (
                 <span className={styles.statusChip}>
                   <ReviewIcon name="clock" size={13} />

@@ -27,6 +27,10 @@ function parseNumberedLines(content: string): Array<{ num: string; text: string 
 }
 
 function deriveHeadline(req: RequirementDetail): string {
+  const explicitTitle = req.title?.trim();
+  if (explicitTitle && explicitTitle !== req.reqKey) {
+    return explicitTitle;
+  }
   const latestTitle = req.versions?.[0]?.title?.trim();
   if (latestTitle && latestTitle !== "최초 등록" && latestTitle !== "변경 없이 확정" && latestTitle !== "등록 본문 그대로 확정") {
     return latestTitle;

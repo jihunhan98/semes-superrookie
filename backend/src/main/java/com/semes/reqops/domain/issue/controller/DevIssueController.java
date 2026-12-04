@@ -49,10 +49,10 @@ public class DevIssueController {
                                             @Valid @RequestBody ConfirmSplitRequest request) {
         List<IssueResponse> issues = devIssueService.confirmSplit(projectId, requirementId, request);
         for (IssueResponse issue : issues) {
-            artifactService.ensurePlaceholders(issue.id(), request.userId());
+            artifactService.ensurePlaceholders(issue.id(), request.userId(), request.artifactTypes());
         }
         aiJobService.enqueueGeneration(projectId, requirementId, request.userId(),
-                artifactImpactService.plan(requirementId, issues));
+                artifactImpactService.plan(requirementId, issues, request.artifactTypes()));
         return issues;
     }
 

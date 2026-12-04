@@ -82,7 +82,8 @@ public class ArtifactService {
         String reason = blankToNull(req.reason());
 
         DevIssueArtifact artifact = artifactRepository.findByDevIssueIdAndArtifactType(issue.getId(), type)
-                .orElseGet(() -> createDraft(issue, type, reason, req.userId()));
+                .orElseGet(() -> artifactRepository.save(
+                        new DevIssueArtifact(issue.getId(), type, writeJson(emptyV2(type)), "unavailable", req.userId())));
 
         String content = requirementRepository.findById(requirementId)
                 .orElseThrow(() -> new ApiErrors.RequirementNotFound(requirementId))
@@ -158,7 +159,31 @@ public class ArtifactService {
 
     @Transactional
     public void ensurePlaceholders(Long issueId, Long userId) {
-        for (ArtifactType type : ArtifactType.values()) {
+        ensurePlaceholders(issueId, userId, null);
+    }
+
+    @Transactional
+    public void ensurePlaceholders(Long issueId, Long userId, List<String> selectedSlugs) {
+        java.util.Set<ArtifactType> selected = new java.util.LinkedHashSet<>();
+        if (selectedSlugs == null) {
+            selected.addAll(java.util.Arrays.asList(ArtifactType.values()));
+        } else {
+            for (String slug : selectedSlugs) {
+                if (slug != null && !slug.isBlank()) {
+                    selected.add(ArtifactType.fromSlug(slug.trim()));
+                }
+            }
+        }
+        // Remove unselected unused placeholder rows so the review workspace only manages selected artifacts
+        for (DevIssueArtifact existing : artifactRepository.findByDevIssueIdOrderByArtifactTypeAsc(issueId)) {
+            if (!selected.contains(existing.getArtifactType())
+                    && existing.getState() != ArtifactState.CONFIRMED
+                    && ("unavailable".equals(existing.getEngine()) || "rule".equals(existing.getEngine()))
+                    && revisionRepository.countByArtifactId(existing.getId()) == 0) {
+                artifactRepository.delete(existing);
+            }
+        }
+        for (ArtifactType type : selected) {
             artifactRepository.findByDevIssueIdAndArtifactType(issueId, type).orElseGet(() ->
                     artifactRepository.save(new DevIssueArtifact(issueId, type, writeJson(emptyV2(type)), "unavailable", userId)));
         }
