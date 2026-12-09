@@ -62,11 +62,173 @@ with urllib.request.urlopen(req, timeout=60) as r:
 | `404 Not Found` | 대상 없음 | `projectId`, `requirementId`, `issueKey`, `artifactType` slug 오타 |
 | `409 Conflict` | 업무 상태 충돌 | `reqKey` 중복, `inputHash` 불일치(재검토 필요), 미확정 요구사항에 이슈 분할 시도, 본문 변경 후 `consensus` 없이 `confirm` 시도, 본문에 `⟦...⟧` 미입력 마커 잔존 |
 | `413 Payload Too Large` | 파일 초과 | 첨부파일 10MB 초과 |
-| `500 Internal Server Error` | 서버 내부 오류 | `message`에 `(오류 코드: xxxxxxxx)` 포함. 요구사항 등록 시 500 발생 주요 원인: ① `userId`가 `USERS` 테이블에 없는 FK 오류 ② `projectId` 미존재 FK 오류 ③ 구버전 Oracle DB에 `REQUIREMENTS.TITLE` 등 마이그레이션 미적용 ④ `ai_jobs`/`ai_tasks` 테이블 문제 → **백엔드 콘솔 로그에서 해당 오류 코드(`traceId`) 확인** |
+| `500 Internal Server Error` | 서버 내부 오류 | `message`에 `(오류 코드: xxxxxxxx)` 포함 → 백엔드 콘솔 로그에서 해당 코드로 확인. *(파라미터 누락·타입 오타·없는 경로는 이제 `400/404/405`로 정확히 반환됩니다.)* |
 
 ---
 
-## 1. 공통 Enum 정의
+## ★ 1. Agent AI 필수 표준 시퀀스 (원스톱 Facade API + Saga 자동 롤백)
+
+> **스킬 생성 지침 (최우선!)**: Agent AI는 기존 웹 UI용 12단계 미세 API 대신, 아래 **`/api/agent/*` 원스톱 3단계 시퀀스**를 기본 경로로 사용해야 합니다.  
+> `inputHash` · `consensusId` · `revision` · 비동기 `AiJob` 폴링을 백엔드가 내부에서 자동 처리하며, 중간 실패 시 **Saga 보상 롤백**으로 DB와 이미 생성된 Jira 티켓을 흔적 없이 원복합니다.
+
+### 데이터 연결 흐름 한눈에 보기 (Return → Next Request 바인딩)
+```text
+[Step 0] POST /api/login                ──▶ res0.id          (= userId, int64)
+         GET  /api/projects?userId=..   ──▶ proj.id          (= projectId, int64)
+   │
+   ▼
+[Step 1] POST /api/agent/projects/{projectId}/requirements/register
+         (userId + title + content)
+         ──▶ res1.requirementId (int64), res1.reqKey ("REQ-01"), res1.findings[]
+         ★ 폴링 불필요! 동기 AI 분석 결과 즉시 반환. 실패 시 rollbackOnFailure=true로 자동 삭제.
+   │  (사용자에게 res1.findings 요약 보고 → 수정안 및 안전 기준값 확인)
+   ▼
+[Step 2] POST /api/agent/projects/{projectId}/requirements/{res1.requirementId}/deliver
+         (userId + revisedContent + consensus + artifactTypes + rollbackOnFailure)
+         ──▶ res2.version ("v1.0.0"), res2.issues[], res2.artifacts[]
+         ★ 검토완료 + 합의 + 확정 + 이슈분할 + 선택 산출물 생성을 1회 호출로 완료!
+   │  (사용자에게 생성된 이슈·산출물 보고 → Jira 발행 승인 요청)
+   ▼
+[Step 3] POST /api/agent/projects/{projectId}/requirements/{res1.requirementId}/publish-jira
+         ① 먼저 dryRun=true 로 발행 예정 목록 미리보기 보고
+         ② 사용자 승인 후 dryRun=false, rollbackOnFailure=true 로 실제 발행
+         ──▶ res3.items[].jiraIssueKey ("VCS-421" 등)
+         ★ 중간 실패 시 이미 생성한 Jira 티켓 자동 삭제/취소(보상 롤백)!
+            rollbackRequirementOnFailure=true 주면 ReqOps DB 요구사항까지 전체 원복!
+   │
+   ▼ (실패 또는 사용자 취소 시 수동 원복)
+[Rollback] POST /api/agent/projects/{projectId}/requirements/{res1.requirementId}/rollback
+         ──▶ ReqOps DB 하위 26개 테이블 + 지정 Jira 티켓 일괄 삭제!
+```
+
+### Step 0. 서버 상태 확인 & `userId` / `projectId` 확보
+- **`GET /api/agent/health`** → `{"status":"UP","db":"UP","ai":"UP"}`
+- **`POST /api/login`** (`{"empNo":"...","password":"..."}`) → **`userId = res.id`** (`int64`)
+- **`GET /api/projects?userId={userId}`** → **`projectId = res[i].id`** (`int64`, 없으면 `POST /api/projects`)
+
+### Step 1. `POST /api/agent/projects/{projectId}/requirements/register` — 등록 + 동기 AI 분석
+- **Path**: `projectId` (`int64`, Step 0에서 획득)
+- **Request Body**:
+  | 필드 | 타입 | 필수 | 기본값 | 설명 |
+  |---|---|---|---|---|
+  | `userId` | `int64` | **필수** | — | Step 0 `login.id` (정수) |
+  | `reqKey` | `string` | 선택 | `null` | 생략 시 `REQ-01, 02...` 서버 자동 부여 |
+  | `title` | `string` | 선택 | `reqKey` | 요구사항 제목 (max 200) |
+  | `content` | `string` | **필수** | — | 요구사항 본문 전문 |
+  | `requesterDept` / `requesterName` | `string` | 선택 | `null` | 요청 부서 / 요청자 |
+  | `skipAi` | `boolean` | 선택 | `false` | `true`면 AI 분석 건너뜀 |
+  | `requireAiSuccess` | `boolean` | 선택 | `false` | `true`면 AI 분석 `FAILED`/`unavailable` 시 예외 발생 |
+  | `rollbackOnFailure` | `boolean` | 선택 | `true` | 등록 후 AI 분석 실패 시 생성된 요구사항 자동 롤백 삭제 |
+- **Request Example**:
+  ```json
+  {
+    "userId": 1,
+    "title": "알람 해제 후 태스크 재할당",
+    "content": "알람이 조치되면 배터리 SOC 20% 이상인 경우 태스크를 재할당한다.\n서버는 MES 응답이 없으면 재시도한다.",
+    "rollbackOnFailure": true
+  }
+  ```
+- **Response (`201 Created`)**:
+  ```json
+  {
+    "ok": true,
+    "requirementId": 12,
+    "projectId": 1,
+    "reqKey": "REQ-01",
+    "title": "알람 해제 후 태스크 재할당",
+    "state": "RECEIVED",
+    "aiEngine": "internal",
+    "reviewStatus": "COMPLETE",
+    "inputHash": "a1b2c3...",
+    "reviewWarnings": [],
+    "findingCount": 2,
+    "findings": [
+      {
+        "id": 101, "findingType": "예외 처리 누락", "severity": "ADVISORY",
+        "targetSpan": "알람이 조치되면 배터리 SOC 20% 이상인 경우 태스크를 재할당한다.",
+        "reason": "SOC 20% 미만일 때 기존 태스크 처리가 누락되었습니다.",
+        "proposals": [{ "label": "안전 기준 입력 필요: ...", "operation": "REPLACE", "after": "...⟦안전 기준값: 입력 필요⟧...", "needsInput": true }]
+      }
+    ],
+    "nextStep": "검출된 2건의 누락·모호성을 사용자에게 요약 보고하고..."
+  }
+  ```
+- **다음 단계로 넘길 값**: **`res1.requirementId`** (`12` — 문자열 `"REQ-01"`이 아니라 정수 `12`!)
+
+### Step 2. `POST /api/agent/projects/{projectId}/requirements/{requirementId}/deliver` — 확정 + 이슈 분할 + 선택 산출물 1방 생성
+- **Path**: `projectId` (`int64`), `requirementId` (`int64`, **Step 1의 `res1.requirementId`**)
+- **Request Body**:
+  | 필드 | 타입 | 필수 | 기본값 | 설명 |
+  |---|---|---|---|---|
+  | `userId` | `int64` | **필수** | — | Step 0 `login.id` |
+  | `revisedContent` | `string` | 선택 | 원문 유지 | 누락 반영 최종 본문 (**`⟦...⟧` 마커가 남아있으면 `409` 거부**) |
+  | `analyzeReason` | `string` | 선택 | `null` | 수정 사유 |
+  | `consensus` | `object` | 선택 | 자동 기본값 | `{ "method": "화상회의", "customerContact": "김담당", "agreedOn": "2026-12-09", "note": "합의 내용" }` (`revisedContent`가 변경된 경우 기록) |
+  | `versionTitle` | `string` | 선택 | `"최초 확정"` | 버전 이력 제목 (max 200) |
+  | `issues` | `array` | 선택 | **AI 자동 분할** | 직접 이슈를 지정할 때만 전달 (`[{ title, quote }]`). 생략하면 서버가 AI 분할 초안으로 자동 구성 |
+  | `artifactTypes` | `string[]` | 선택 | 4종 전체 | 원하는 산출물만 지정 가능: `["voc", "functional", "nonfunctional", "detail-design"]` |
+  | `generateArtifacts` | `boolean` | 선택 | `true` | `true`면 선택 산출물을 동기 생성해 응답에 바로 포함 |
+  | `rollbackOnFailure` | `boolean` | 선택 | `false` | `true`면 중간 실패 시 해당 요구사항 전체를 Saga 보상 롤백 |
+- **Request Example**:
+  ```json
+  {
+    "userId": 1,
+    "revisedContent": "알람이 조치되면 배터리 SOC 20% 이상인 경우 태스크를 재할당하고, 20% 미만이면 기존 태스크를 취소한다.\n서버는 MES 응답이 5초 이내 없으면 최대 3회 재시도한다.",
+    "consensus": { "method": "화상회의", "customerContact": "SEMES 김책임", "agreedOn": "2026-12-09", "note": "SOC 20% 미만 취소 및 5초/3회 재시도 합의" },
+    "versionTitle": "SOC 미만 처리 및 MES 타임아웃 확정",
+    "artifactTypes": ["voc", "detail-design"],
+    "generateArtifacts": true,
+    "rollbackOnFailure": true
+  }
+  ```
+- **Response (`200 OK`)**:
+  ```json
+  {
+    "ok": true, "requirementId": 12, "projectId": 1, "reqKey": "REQ-01",
+    "title": "알람 해제 후 태스크 재할당", "version": "v1.0.0", "state": "CONFIRMED",
+    "issues": [{ "id": 201, "displayId": "DEV-000201", "issueKey": "I-xxxx", "title": "...", "quote": "..." }],
+    "artifacts": [
+      { "issueId": 201, "issueKey": "I-xxxx", "issueDisplayId": "DEV-000201", "type": "voc", "state": "DRAFT", "content": { ... } },
+      { "issueId": 201, "issueKey": "I-xxxx", "issueDisplayId": "DEV-000201", "type": "detail-design", "state": "DRAFT", "content": { ... } }
+    ],
+    "warnings": [],
+    "nextStep": "확정(v1.0.0), 개발이슈 1건, 산출물 2건이 준비되었습니다..."
+  }
+  ```
+
+### Step 3. `POST /api/agent/projects/{projectId}/requirements/{requirementId}/publish-jira` — 헤드리스 Jira 발행 + 자동 보상 롤백
+- **Path**: `projectId` (`int64`), `requirementId` (`int64`, **Step 1의 `res1.requirementId`**)
+- **Request Body**:
+  | 필드 | 타입 | 필수 | 기본값 | 설명 |
+  |---|---|---|---|---|
+  | `userId` | `int64` | **필수** | — | 사용자 ID |
+  | `jira` | `object` | **필수** | — | `{ baseUrl, authType("pat"|"basic"), token, username?, password?, projectKey, defaultIssueTypeId, issueTypeByKind?: { "dev-issue":"...", "voc":"...", "detail-design":"..." }, extraFields?: {} }` |
+  | `includeKinds` | `string[]` | 선택 | 전체 | 발행할 종류 필터: `["dev-issue", "voc", "functional", "nonfunctional", "detail-design"]` |
+  | `dryRun` | `boolean` | 선택 | `false` | **`true`로 먼저 호출해 발행 예정 목록을 사용자에게 보여준 뒤, 승인받으면 `false`로 실행!** |
+  | `rollbackOnFailure` | `boolean` | 선택 | `true` | `true`면 N번째 Jira 생성 실패 시 1~(N-1)번째 이미 생성된 Jira 티켓을 자동 `DELETE`(권한 없으면 `[ReqOps-Rollback]` 라벨+취소 코멘트) 보상 롤백 |
+  | `rollbackRequirementOnFailure` | `boolean` | 선택 | `false` | `true`면 Jira 실패 시 ReqOps DB의 요구사항+이슈+산출물까지 통째로 전체 롤백 |
+  | `reqopsWebBaseUrl` | `string` | 선택 | `null` | Jira 본문 하단에 첨부할 ReqOps 링크 베이스 URL (예: `"http://localhost:3000"`) |
+- **Response (`200 OK`)**:
+  ```json
+  {
+    "ok": true, "dryRun": false, "requirementId": 12, "reqKey": "REQ-01",
+    "items": [{ "kind": "dev-issue", "issueId": 201, "issueDisplayId": "DEV-000201", "summary": "[REQ-01][DEV-000201] ...", "jiraIssueKey": "VCS-421", "jiraUrl": "https://jira.../browse/VCS-421", "created": true }],
+    "rolledBack": false, "compensatedJiraKeys": [], "requirementRolledBack": false, "warnings": [], "error": null
+  }
+  ```
+
+### Step 4. `POST /api/agent/projects/{projectId}/requirements/{requirementId}/rollback` — 명시적 전체 보상 롤백
+- **용도**: 어느 단계에서든 실패하거나 사용자가 "방금 작업 전부 취소/롤백해줘"라고 지시할 때 호출. ReqOps DB 26개 하위 테이블 + 지정한 외부 Jira 이슈를 한 번에 정리합니다.
+- **Request Body**: `{ "userId": 1, "jira": { ...선택... }, "jiraIssueKeys": ["VCS-421"] }` *(DB만 롤백할 때는 `DELETE .../rollback?userId=1` 도 가능)*
+- **Response (`200 OK`)**: `{ "ok": true, "requirementId": 12, "deletedRows": { "requirements": 1, "dev_issues": 1, "dev_issue_artifacts": 2 }, "compensatedJiraKeys": ["VCS-421"], "warnings": [] }`
+
+### Step 5. `GET /api/agent/projects/{projectId}/requirements/{requirementId}/context?userId={userId}` — 코드 구현용 통합 컨텍스트 1회 조회
+- **용도**: Agent AI가 소스코드 구현을 위해 요구사항·개발이슈·산출물 4종(상세설계 Mermaid 포함)·Jira 링크를 **단 1회 호출**로 전부 가져올 때 사용.
+- **Response (`200 OK`)**: `{ "requirement": DetailResponse, "issues": IssueResponse[], "artifacts": DeliverArtifactItem[], "jiraLinks": IssueLinkResponse[] }`
+
+---
+
+## 2. 공통 Enum 정의 (하위 미세 API 레퍼런스)
 
 | Enum 이름 | 허용값 (정확히 대소문자 일치) | 설명 |
 |---|---|---|

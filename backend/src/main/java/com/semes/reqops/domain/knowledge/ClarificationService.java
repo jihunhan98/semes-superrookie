@@ -15,7 +15,12 @@ public class ClarificationService {
  public RefinementView get(Long project,Long req,Long user){
   access(project,req,user);var refinement=refinements.findById(req).orElse(null);
   if(refinement==null)return new RefinementView(false,0,requirements.findById(req).orElseThrow().getContent(),"ANALYZING",List.of(),glossary.pending(project),0,"RULE_ONLY",false);
-  List<QuestionView> views=questions.findByRequirementIdOrderByIdAsc(req).stream().filter(q->!"SUPERSEDED".equals(q.getStatus())).map(q->{var data=store.data(q);return new QuestionView(q.getId(),data.findingType(),data.questionText(),data.targetSpan(),data.options()==null?List.of():data.options(),q.getStatus(),q.getAnswer(),q.getReplacement(),q.getNote());}).toList();
+  List<QuestionView> views=new ArrayList<>();
+  for(var q:questions.findByRequirementIdOrderByIdAsc(req)){
+   if("SUPERSEDED".equals(q.getStatus()))continue;
+   try{var data=store.data(q);if(data==null)continue;views.add(new QuestionView(q.getId(),data.findingType(),data.questionText(),data.targetSpan(),data.options()==null?List.of():data.options(),q.getStatus(),q.getAnswer(),q.getReplacement(),q.getNote()));}
+   catch(Exception ignored){/* Corrupted legacy question JSON must not break requirement review retrieval. */}
+  }
   boolean dictionaryChanged=!Objects.equals(refinement.getGlossaryHash(),glossary.hash(glossary.forAnalysis(project)));
   return new RefinementView(true,refinement.getRevision(),refinement.getContent(),refinement.getStatus(),views,glossary.pending(project),refinement.getNewTermCount(),refinement.getTermStatus(),dictionaryChanged);
  }
